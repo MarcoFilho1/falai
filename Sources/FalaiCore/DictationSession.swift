@@ -30,7 +30,8 @@ public enum DictationState: Equatable {
 ///   processado, os segmentos pendentes terminam e sai um único `.final`.
 ///
 /// - O modo vem de `start(mode:)` ou, sem ele, de `settings.mode`. Em `.holdToTalk` o
-///   silêncio nunca encerra: só `stop()` (soltar a tecla) ou o teto `maxHold` (5 min).
+///   silêncio nunca encerra: só `stop()` (soltar a tecla). Nos dois modos, o teto
+///   `maxListening` (5 min) para de ouvir e o `finishTimeout` (15 s) solta um `.finishing` travado.
 ///
 /// O áudio chega numa thread qualquer e entra num `AsyncStream` (ordem garantida); o
 /// resto roda no main actor. O detector (Silero em quadros de 512 amostras) é barato.
@@ -52,21 +53,26 @@ public final class DictationSession {
     private let transcriber: any Transcribing
     private let settings: FalaiSettings
     private let previewInterval: Duration
-    /// Teto do segurar-para-falar: uma tecla solta que se perdeu não deixa o microfone
-    /// ligado para sempre. Passou disso, `stop()` (o final ainda sai).
-    private let maxHold: Duration
+    /// Teto de escuta nos dois modos: uma tecla solta que se perdeu (segurar) ou uma TV
+    /// ao fundo que o VAD nunca ouve como silêncio (apertar e parar) não deixam o
+    /// microfone ligado para sempre. Passou disso, para como `stop()` (o final ainda sai).
+    private let maxListening: Duration
+    /// Teto do `.finishing`: um transcritor travado não prende o app. Passou disso, sai
+    /// como final o que já estava pronto (trechos fechados), com um `.failed` antes.
+    private let finishTimeout: Duration
     private let prompt: String
     private var current: Utterance?
 
     public init(source: AudioSource, detector: SpeechDetector, transcriber: any Transcribing,
                 settings: FalaiSettings, previewInterval: Duration = .seconds(1),
-                maxHold: Duration = .seconds(300)) {
+                maxListening: Duration = .seconds(300), finishTimeout: Duration = .seconds(15)) {
         self.source = source
         self.detector = detector
         self.transcriber = transcriber
         self.settings = settings
         self.previewInterval = previewInterval
-        self.maxHold = maxHold
+        self.maxListening = maxListening
+        self.finishTimeout = finishTimeout
         prompt = WhisperTranscriber.vocabularyPrompt(settings.vocabulary)
     }
 
@@ -105,13 +111,11 @@ public final class DictationSession {
                 self.preview(u)
             }
         }
-        if (mode ?? settings.mode) == .holdToTalk {
-            let limit = maxHold
-            u.holdCap = Task { [weak self] in
-                try? await Task.sleep(for: limit)
-                guard !Task.isCancelled, let self, self.current === u, self.state == .listening else { return }
-                self.beginFinishing(u)
-            }
+        let limit = maxListening
+        u.listenCap = Task { [weak self] in
+            try? await Task.sleep(for: limit)
+            guard !Task.isCancelled, let self, self.current === u, self.state == .listening else { return }
+            self.beginFinishing(u)
         }
     }
 
@@ -129,6 +133,7 @@ public final class DictationSession {
         u.previewAbort?.abort()
         endAudio(u)
         u.consumer?.cancel()
+        u.finishDeadline?.cancel()
     }
 
     // MARK: - Áudio
@@ -189,6 +194,26 @@ public final class DictationSession {
         if state == .listening { state = .finishing }
         u.previewAbort?.abort()
         endAudio(u)
+        armFinishTimeout(u)
+    }
+
+    private static let finishTimeoutMessage = "O texto final demorou demais; saiu o que já estava pronto."
+
+    private func armFinishTimeout(_ u: Utterance) {
+        guard u.finishDeadline == nil, current === u else { return }
+        let limit = finishTimeout
+        u.finishDeadline = Task { [weak self] in
+            try? await Task.sleep(for: limit)
+            guard !Task.isCancelled, let self, self.current === u, self.state == .finishing else { return }
+            // Trechos ainda na fila ou no transcritor ficam de fora; o resultado deles,
+            // se vier, é ignorado (`current` já não é esta fala).
+            self.current = nil
+            self.state = .idle
+            u.previewAbort?.abort()
+            u.consumer?.cancel()
+            u.onEvent(.failed(Self.finishTimeoutMessage))
+            u.onEvent(.final(Self.dictationText(u.closedTexts.compactMap { $0 }, speechSeconds: u.segmenter.speechSeconds)))
+        }
     }
 
     private func endAudio(_ u: Utterance) {
@@ -197,7 +222,7 @@ public final class DictationSession {
         source.stop()
         u.continuation.finish()
         u.previewLoop?.cancel()
-        u.holdCap?.cancel()
+        u.listenCap?.cancel()
     }
 
     /// Todo o áudio recebido foi processado: fecha o segmento aberto e finaliza.
@@ -285,7 +310,7 @@ public final class DictationSession {
         guard current === u else { return }
         // Só vale se não foi abortada e o mesmo segmento continua aberto.
         if state == .listening, !signal.isAborted, let text, u.segmenter.openSegmentStart == start {
-            u.onEvent(.partial(Self.dictationText(u.closedTexts.compactMap { $0 } + [text])))
+            u.onEvent(.partial(Self.dictationText(u.closedTexts.compactMap { $0 } + [text], speechSeconds: u.segmenter.speechSeconds)))
         }
         pump(u)
     }
@@ -294,16 +319,22 @@ public final class DictationSession {
         guard current === u, state == .finishing, u.audioDrained, !u.busy, u.queue.isEmpty else { return }
         current = nil
         state = .idle
-        u.onEvent(.final(Self.dictationText(u.closedTexts.compactMap { $0 })))
+        u.finishDeadline?.cancel()
+        u.onEvent(.final(Self.dictationText(u.closedTexts.compactMap { $0 }, speechSeconds: u.segmenter.speechSeconds)))
     }
 
     // MARK: - Apoio
 
-    /// Junta os trechos com espaço simples; "Obrigado." sozinho no ditado inteiro vira "".
-    private static func dictationText(_ texts: [String]) -> String {
+    /// Abaixo disso de fala (quadros do VAD), "Obrigado." sozinho é alucinação do Whisper.
+    static let fillerSpeechThreshold = 0.5
+
+    /// Junta os trechos com espaço simples. "Obrigado."/"Tchau." sozinho no ditado inteiro
+    /// vira "" só se o VAD ouviu menos de 0,5 s de fala: quem falou mesmo, fica.
+    private static func dictationText(_ texts: [String], speechSeconds: Double) -> String {
         let joined = texts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+        guard speechSeconds < fillerSpeechThreshold else { return joined }
         return HallucinationFilter.dropLoneFiller(joined)
     }
 
@@ -330,7 +361,8 @@ private final class Utterance {
     let continuation: AsyncStream<AudioInput>.Continuation
     var consumer: Task<Void, Never>?
     var previewLoop: Task<Void, Never>?
-    var holdCap: Task<Void, Never>?
+    var listenCap: Task<Void, Never>?
+    var finishDeadline: Task<Void, Never>?
 
     var audio: [Float] = []
     var samplesSinceLevel = Int.max / 2 // o primeiro bloco já mostra o nível

@@ -137,16 +137,35 @@ struct BusyFlagTests {
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
-    @Test func activeOnlyWithLivePid() throws {
+    /// Roda `falai_ocupado` de `scripts/comum.sh` (a regra que o atualizar.sh usa) com o
+    /// arquivo escrito pelo `BusyFlag`.
+    private func scriptSaysBusy(supportDir: URL) throws -> Bool {
+        let comum = repoTemplateURL.deletingLastPathComponent().appendingPathComponent("comum.sh")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-f", "-c", "source \"$1\"; falai_ocupado", "zsh", comum.path]
+        var env = ProcessInfo.processInfo.environment
+        env["FALAI_SUPPORT_DIR"] = supportDir.path
+        process.environment = env
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    @Test func scriptSeesFlagOnlyWithLivePid() throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("ocupado")
-        #expect(!BusyFlag.isActive(at: url))
-        BusyFlag(url: url, pid: getpid()).set(true)
-        #expect(BusyFlag.isActive(at: url))
-        #expect(!BusyFlag.isActive(at: url, isAlive: { _ in false })) // app caiu: arquivo velho não trava
+        #expect(try !scriptSaysBusy(supportDir: dir)) // sem arquivo
+        let flag = BusyFlag(url: url, pid: getpid())
+        flag.set(true)
+        #expect(try scriptSaysBusy(supportDir: dir)) // PID vivo (este processo de teste)
+        flag.set(false)
+        #expect(try !scriptSaysBusy(supportDir: dir))
+        try "999999\n".write(to: url, atomically: true, encoding: .utf8)
+        #expect(try !scriptSaysBusy(supportDir: dir)) // app caiu: arquivo velho não trava
         try "lixo".write(to: url, atomically: true, encoding: .utf8)
-        #expect(!BusyFlag.isActive(at: url))
+        #expect(try !scriptSaysBusy(supportDir: dir))
     }
 
     @Test func clearsStaleFlagFromCrashedRun() throws {

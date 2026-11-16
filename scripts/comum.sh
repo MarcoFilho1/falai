@@ -5,6 +5,7 @@
 #   FALAI_LAUNCHAGENTS  (padrão ~/Library/LaunchAgents)
 #   FALAI_SUPPORT_DIR   (padrão ~/Library/Application Support/Falai: o arquivo `ocupado`)
 #   FALAI_NO_LAUNCHCTL=1  não chama launchctl, open, pkill: só mostra o que faria
+#   FALAI_SIMULAR_FALHA=bootstrap  (com o anterior) simula o launchd recusando o item
 #
 # Por que ~/Library/Falai e não o repositório do Desktop: a privacidade do macOS (TCC) não
 # deixa um LaunchAgent ler ~/Desktop.
@@ -40,6 +41,8 @@ falai_recusar_se_ocupado() {
 falai_sessao() {
   if [[ -n ${FALAI_NO_LAUNCHCTL:-} ]]; then
     echo "  (simulado) $*"
+    # Teste do caminho de erro: FALAI_SIMULAR_FALHA=bootstrap faz `launchctl bootstrap` falhar.
+    [[ -n ${FALAI_SIMULAR_FALHA:-} && ${2:-} == "$FALAI_SIMULAR_FALHA" ]] && return 1
     return 0
   fi
   "$@"

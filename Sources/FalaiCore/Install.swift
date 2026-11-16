@@ -132,7 +132,8 @@ public final class FirstRunPreference {
 
 /// Arquivo `ocupado` em Application Support enquanto há ditado ou cliente do socket.
 /// Contém o PID do app; `atualizar.sh`/`instalar.sh` se recusam a reiniciar o Falaí se o
-/// arquivo existe e o processo está vivo (um arquivo velho de um app que caiu não trava).
+/// arquivo existe e o processo está vivo (`falai_ocupado` em `scripts/comum.sh`; um arquivo
+/// velho de um app que caiu não trava).
 /// Fica fora do protocolo do socket de propósito: perguntar com `start` ligaria o microfone.
 public final class BusyFlag {
     public let url: URL
@@ -159,13 +160,5 @@ public final class BusyFlag {
         } else {
             try? FileManager.default.removeItem(at: url)
         }
-    }
-
-    /// A mesma regra dos scripts: arquivo com um PID vivo.
-    public static func isActive(at url: URL = Paths.busyFlag,
-                                isAlive: (Int32) -> Bool = { kill($0, 0) == 0 }) -> Bool {
-        guard let text = try? String(contentsOf: url, encoding: .utf8),
-              let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0 else { return false }
-        return isAlive(pid)
     }
 }

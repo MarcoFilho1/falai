@@ -26,9 +26,6 @@ final class FirstRunModel: ObservableObject {
     private let reusableFolder: URL?
     private let settings: SettingsStore
 
-    /// Tudo pronto e o usuário clicou em "Começar".
-    var onFinished: (() -> Void)?
-
     private var timer: Timer?
 
     init(installer: ModelInstaller, settings: SettingsStore, reusableFolder: URL?) {
@@ -272,7 +269,6 @@ struct FirstRunView: View {
                     .keyboardShortcut(.cancelAction)
             }
             Button("Começar") {
-                model.onFinished?()
                 onClose()
             }
             .keyboardShortcut(.defaultAction)

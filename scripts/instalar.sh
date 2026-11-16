@@ -73,12 +73,29 @@ if (( COM_LOGIN )); then
   print -r -- "$plist" > "$FALAI_PLIST.novo"
   plutil -lint -s "$FALAI_PLIST.novo"
   mv "$FALAI_PLIST.novo" "$FALAI_PLIST"
-  falai_sessao launchctl enable "$FALAI_DOMAIN/$FALAI_LABEL"
-  if ! falai_sessao launchctl bootstrap "$FALAI_DOMAIN" "$FALAI_PLIST"; then
-    # Ainda carregado (o bootout falhou): reinicia o job que já está lá.
-    falai_sessao launchctl kickstart -k "$FALAI_DOMAIN/$FALAI_LABEL"
+  falai_sessao launchctl enable "$FALAI_DOMAIN/$FALAI_LABEL" || true
+  carregou=0
+  for tentativa in 1 2 3; do
+    if falai_sessao launchctl bootstrap "$FALAI_DOMAIN" "$FALAI_PLIST" 2>/dev/null; then
+      carregou=1
+      break
+    fi
+    # Ainda carregado (o bootout falhou)? Reiniciar o job que já está lá também serve.
+    if falai_carregado && falai_sessao launchctl kickstart -k "$FALAI_DOMAIN/$FALAI_LABEL"; then
+      carregou=1
+      break
+    fi
+    sleep 1
+  done
+  if (( carregou )); then
+    echo "Falaí instalado e aberto; abre sozinho no login ($FALAI_PLIST)."
+  else
+    # Nunca deixa o Falaí parado: abre direto e explica.
+    falai_sessao open "$FALAI_APP" || true
+    echo "Falaí instalado e aberto, mas o launchd recusou o item de login." >&2
+    echo "Confira em Ajustes do Sistema → Geral → Itens de Início se o Falaí não está bloqueado em segundo plano;" >&2
+    echo "depois rode scripts/instalar.sh de novo. O item de login fica gravado e vale no próximo login." >&2
   fi
-  echo "Falaí instalado e aberto; abre sozinho no login ($FALAI_PLIST)."
 else
   falai_sessao open "$FALAI_APP"
   echo "Falaí instalado e aberto. \"Abrir no login\" continua desligado (liga em Ajustes)."

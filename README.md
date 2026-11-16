@@ -54,11 +54,19 @@ voltar a ela.
 - **Atalho:** ⌃⌥D (troque em Ajustes).
 - **Apertar e parar no silêncio** (padrão): aperte, fale e pare; o texto entra 1,5 s depois de você ficar em
   silêncio (6 s se nada for dito). Apertar de novo encerra na hora. **Esc** descarta.
-- **Segurar para falar:** segure o atalho enquanto fala; o texto entra quando você solta. Por segurança, depois
-  de 5 minutos segurando o Falaí para sozinho e entrega o que ouviu.
+- **Segurar para falar:** segure o atalho enquanto fala; o texto entra quando você solta.
+- **Teto de 5 minutos**, nos dois modos: com TV ou música ao fundo o silêncio pode nunca chegar (ou a tecla
+  solta se perder); depois de 5 min ouvindo o Falaí para sozinho e entrega o que ouviu. Se o texto final travar
+  por mais de 15 s, sai o que já estava pronto.
+- **"Obrigado." sozinho:** o Whisper inventa "Obrigado."/"Tchau." no silêncio; o Falaí descarta essas frases
+  soltas só quando quase não houve fala (menos de 0,5 s). Se você disse mesmo, entra.
 - **A ilha:** enquanto ouve, uma ilha preta sai do notch (sem notch, uma pílula logo abaixo da barra de menus) mostra as barras do
   microfone e o texto ao vivo; o texto só entra na janela em foco no final. Avisos curtos aparecem nela (ex.:
-  "Copiado — campo protegido" num campo de senha: o texto fica na área de transferência e no histórico).
+  "Copiado — entrada protegida ativa": o texto fica na área de transferência e no histórico para colar à mão).
+- **Entrada protegida:** num campo de senha o macOS liga a "entrada segura" e o Falaí não cola (só copia). Ela
+  vale para o Mac inteiro enquanto algum app a mantém: com a entrada de teclado segura do Terminal ligada (menu
+  Terminal, "Secure Keyboard Entry"), o Falaí só copia em qualquer app. Desligue essa opção no menu do Terminal
+  se quiser que ele cole sozinho.
 - **Menu na barra** (ícone de onda): últimas transcrições (clique copia), Ajustes, Permissões e modelo, Sair.
 
 ## Ajustes
@@ -95,6 +103,9 @@ respeita e só abre o app.
 - `scripts/test.sh` — testes (swift-testing das Command Line Tools). Com os modelos:
   `FALAI_TEST_MODELS=<pasta com os .bin> scripts/test.sh`.
 - `scripts/build-app.sh` — monta `build/Falai.app` (assina com "Falai Dev" se existir, senão ad-hoc).
+- Um build de desenvolvimento (`open build/Falai.app`) usa os mesmos ajustes, a mesma pasta
+  `~/Library/Application Support/Falai`, a mesma trava do socket e o mesmo atalho do Falaí instalado. Feche o
+  instalado antes (menu → Sair do Falaí); senão o de desenvolvimento fica sem o socket e sem o atalho.
 - `build/Falai.app/Contents/MacOS/Falai --log` — roda com diagnóstico no terminal. Flags de QA em
   `Sources/Falai/AppDelegate.swift` (`LaunchOptions`).
 - Os scripts de instalação aceitam `FALAI_HOME`, `FALAI_LAUNCHAGENTS`, `FALAI_SUPPORT_DIR` e `FALAI_NO_LAUNCHCTL=1`

@@ -44,7 +44,9 @@ final class TextInserter {
             post(key: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
             try? await Task.sleep(nanoseconds: 150_000_000)
             if pressEnter { post(key: CGKeyCode(kVK_Return), flags: []) }
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            // ~1 s depois do ⌘V: um app lento ainda lê a área de transferência e colaria o
+            // conteúdo antigo (talvez uma senha) se a restauração viesse antes.
+            try? await Task.sleep(nanoseconds: 850_000_000)
             // Se a pessoa copiou algo nesse meio-tempo, a cópia dela vale mais que a antiga.
             snapshot.restore(to: pasteboard, ifUnchangedSince: ours)
             return outcome

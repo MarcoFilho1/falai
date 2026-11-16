@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func shutDown() {
         guard !didShutDown else { return }
         didShutDown = true
+        controller?.prepareForShutdown() // o "cliente terminou" do stop() não dispara trabalho pendente
         server?.stop() // cancela a sessão de um cliente, solta a trava e apaga o socket
         controller?.shutdown() // cancela o ditado e descarrega o modelo
         busyFlag?.set(false)
@@ -250,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let installer, let settingsStore else { return }
         // Reaproveita a janela (e o download em andamento que ela mostra).
         if let firstRunModel, let firstRunWindow {
-            firstRunModel.refresh()
+            firstRunModel.startWatching()
             firstRunWindow.show()
             return
         }
@@ -269,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// sozinha a cada login (o menu "Permissões e modelo…" continua abrindo).
     @MainActor
     private func firstRunClosed() {
+        firstRunModel?.stopWatching() // a janela fica guardada; o onDisappear nem sempre vem
         firstRunPreference.postponed = !FirstRunModel.permissionsGranted()
     }
 
@@ -342,7 +344,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func copyEntry(_ sender: NSMenuItem) {
         guard let text = sender.representedObject as? String else { return }
-        NSPasteboard.general.clearContents()
+        // Só neste Mac: o histórico não vai para o iPhone pela Área de Transferência Universal.
+        NSPasteboard.general.prepareForNewContents(with: .currentHostOnly)
         NSPasteboard.general.setString(text, forType: .string)
     }
 

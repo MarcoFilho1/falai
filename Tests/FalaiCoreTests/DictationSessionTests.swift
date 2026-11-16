@@ -340,7 +340,7 @@ struct DictationSessionTests {
         let source = PacedSource(seconds: 600, interval: 0.02)
         let session = DictationSession(source: source, detector: ScriptedDetector([(true, 600)]),
                                        transcriber: RecordingTranscriber(), settings: .defaults,
-                                       previewInterval: noPreview, maxHold: .milliseconds(300))
+                                       previewInterval: noPreview, maxListening: .milliseconds(300))
         let log = EventLog()
         try session.start(mode: .holdToTalk, onEvent: log.record)
         try await Task.sleep(for: .milliseconds(100))
@@ -351,21 +351,26 @@ struct DictationSessionTests {
         #expect(session.state == .idle)
     }
 
-    @Test func holdCapDoesNotTouchToggleOrEndedSessions() async throws {
-        // Modo apertar-e-parar: o teto não vale (o silêncio já encerra).
-        let toggle = DictationSession(source: PacedSource(seconds: 600, interval: 0.02), detector: ScriptedDetector([(true, 600)]),
-                                      transcriber: RecordingTranscriber(), settings: .defaults,
-                                      previewInterval: noPreview, maxHold: .milliseconds(100))
+    @Test func toggleCapStopsEndlessSpeech() async throws {
+        // TV ao fundo: o VAD nunca ouve silêncio. O teto vale também no apertar-e-parar e o texto sai.
+        let source = PacedSource(seconds: 600, interval: 0.02)
+        let session = DictationSession(source: source, detector: ScriptedDetector([(true, 600)]),
+                                       transcriber: RecordingTranscriber(), settings: .defaults,
+                                       previewInterval: noPreview, maxListening: .milliseconds(300))
         let log = EventLog()
-        try toggle.start(mode: .toggleUntilSilence, onEvent: log.record)
-        try await Task.sleep(for: .milliseconds(400))
-        #expect(toggle.state == .listening)
-        toggle.cancel()
+        try session.start(mode: .toggleUntilSilence, onEvent: log.record)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(session.state == .listening)
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(log.finals == ["trecho 1"])
+        #expect(source.stopCount >= 1)
+    }
 
-        // Soltou antes do teto: um final só, o teto não dispara depois.
+    @Test func capDoesNotLeakIntoNextDictation() async throws {
+        // Soltou antes do teto: um final só, e o teto do primeiro não para o segundo.
         let held = DictationSession(source: PacedSource(seconds: 600, interval: 0.02), detector: ScriptedDetector([]),
                                     transcriber: RecordingTranscriber(), settings: .defaults,
-                                    previewInterval: noPreview, maxHold: .milliseconds(200))
+                                    previewInterval: noPreview, maxListening: .milliseconds(200))
         let heldLog = EventLog()
         try held.start(mode: .holdToTalk, onEvent: heldLog.record)
         held.stop()
@@ -375,6 +380,27 @@ struct DictationSessionTests {
         #expect(held.state == .listening) // o teto do primeiro não parou o segundo
         held.cancel()
         #expect(heldLog.finals == [""])
+    }
+
+    @Test func stuckFinishingDeliversWhatIsReady() async throws {
+        // Trecho 1 transcreve rápido; o 2 trava no transcritor. Passado o teto do finishing,
+        // sai o trecho 1 como final (com um .failed antes) e a sessão fica livre.
+        let transcriber = StuckSecondTranscriber()
+        let script: [(speech: Bool, seconds: Double)] = [(true, 1), (false, 0.6), (true, 1), (false, 1.6)]
+        let session = DictationSession(source: QuickSource(seconds: 4.4), detector: ScriptedDetector(script),
+                                       transcriber: transcriber, settings: .defaults,
+                                       previewInterval: noPreview, finishTimeout: .milliseconds(300))
+        let log = EventLog()
+        try session.start(onEvent: log.record)
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(log.finals == ["trecho 1"])
+        #expect(log.failures.count == 1)
+        let failed = try #require(log.index(where: isFailed))
+        let final = try #require(log.index(where: isFinal))
+        #expect(failed < final)
+        #expect(session.state == .idle)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(log.finals.count == 1) // nada mais chega depois
     }
 
     @Test func startModeOverridesSettings() async throws {
@@ -399,11 +425,19 @@ struct DictationSessionTests {
         #expect(await waitUntil { !log.finals.isEmpty })
         #expect(log.finals == ["Pode mandar. Obrigado."])
 
-        let alone = makeSession(QuickSource(seconds: 3), ScriptedDetector([(true, 1)]), ScriptedTranscriber(["Obrigado."]))
+        // Quase nada de fala (< 0,5 s no VAD): "Obrigado." sozinho é alucinação e some.
+        let alone = makeSession(QuickSource(seconds: 3), ScriptedDetector([(true, 0.3)]), ScriptedTranscriber(["Obrigado."]))
         let log2 = EventLog()
         try alone.start(onEvent: log2.record)
         #expect(await waitUntil { !log2.finals.isEmpty })
         #expect(log2.finals == [""])
+
+        // Falou de verdade (1 s de fala) só "Obrigado.": fica.
+        let spoken = makeSession(QuickSource(seconds: 3), ScriptedDetector([(true, 1)]), ScriptedTranscriber(["Obrigado."]))
+        let log3 = EventLog()
+        try spoken.start(onEvent: log3.record)
+        #expect(await waitUntil { !log3.finals.isEmpty })
+        #expect(log3.finals == ["Obrigado."])
     }
 
     @Test func detectorResetAtEachUtterance() async throws {

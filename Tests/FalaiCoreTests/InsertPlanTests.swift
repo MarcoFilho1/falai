@@ -4,7 +4,7 @@ import Testing
 struct InsertPlanTests {
     @Test func planSecureInputCopiesOnly() {
         #expect(InsertPlan.decide(text: "oi", secureInput: true, accessibilityTrusted: true)
-            == .copiedOnly(reason: "Copiado — campo protegido"))
+            == .copiedOnly(reason: "Copiado — entrada protegida ativa"))
     }
     @Test func planEmptySkips() {
         #expect(InsertPlan.decide(text: "", secureInput: false, accessibilityTrusted: true) == .skippedEmpty)
@@ -20,6 +20,6 @@ struct InsertPlanTests {
 
     @Test func secureInputWinsOverMissingAccessibility() {
         #expect(InsertPlan.decide(text: "senha?", secureInput: true, accessibilityTrusted: false)
-                == .copiedOnly(reason: "Copiado — campo protegido"))
+                == .copiedOnly(reason: "Copiado — entrada protegida ativa"))
     }
 }

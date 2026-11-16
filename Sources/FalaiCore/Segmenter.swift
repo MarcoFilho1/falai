@@ -43,6 +43,7 @@ public struct Segmenter {
     private var lastSpeechFrame = 0
     private var silenceRun = 0
     private var heardSpeech = false
+    private var speechFrameCount = 0
     private var ended = false
 
     public init(config: SegmenterConfig) {
@@ -53,6 +54,9 @@ public struct Segmenter {
 
     /// Fim (em amostras) do último quadro de fala; 0 se ainda não houve fala.
     public var lastSpeechEnd: Int { heardSpeech ? (lastSpeechFrame + 1) * Self.frameSamples : 0 }
+
+    /// Total de fala ouvida pelo VAD (soma dos quadros de fala), em segundos.
+    public var speechSeconds: Double { Double(speechFrameCount) * config.frameSeconds }
 
     /// Silêncio contínuo desde o último quadro de fala (ou desde o início), em segundos.
     public var trailingSilenceSeconds: Double { Double(silenceRun) * config.frameSeconds }
@@ -93,6 +97,7 @@ public struct Segmenter {
                 segmentStart = max(0, n * Self.frameSamples - Self.marginSamples)
             }
             lastSpeechFrame = n
+            speechFrameCount += 1
             silenceRun = 0
             forceCloseIfTooLong(into: &events)
             return
