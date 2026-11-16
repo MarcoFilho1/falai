@@ -20,8 +20,9 @@ public enum DictationState: Equatable {
 /// - Todo o áudio desde o início fica num buffer; cada segmento fechado é transcrito
 ///   uma vez só (fila serial) e o texto fica fixo.
 /// - A cada `previewInterval`, se o transcritor estiver livre e houver um segmento
-///   aberto com ≥ 0,5 s, transcreve esse trecho como prévia. Com o transcritor ocupado
-///   a rodada é pulada: prévia nunca passa na frente de um segmento fechado.
+///   aberto com ≥ 0,5 s, transcreve os últimos 8 s dele como prévia. Com o transcritor
+///   ocupado a rodada é pulada, e uma prévia em andamento é abortada assim que um
+///   segmento fecha ou a fala termina: prévia nunca atrasa um segmento fechado.
 /// - Fim da fala, `stop()` ou erro da fonte → `.finishing`; o áudio já recebido é
 ///   processado, os segmentos pendentes terminam e sai um único `.final`.
 ///
@@ -32,6 +33,7 @@ public final class DictationSession {
     public private(set) var state: DictationState = .idle
 
     private static let minPreviewSamples = 8_000 // 0,5 s
+    private static let maxPreviewSamples = 128_000 // 8 s
     private static let levelEverySamples = 800   // 0,05 s → ≤ 20 por segundo
 
     private let source: AudioSource
@@ -98,6 +100,7 @@ public final class DictationSession {
         guard let u = current else { return }
         current = nil
         state = .idle
+        u.previewAbort?.abort()
         endAudio(u)
         u.consumer?.cancel()
     }
@@ -113,11 +116,12 @@ public final class DictationSession {
         case .samples(let block):
             u.audio += block
             if state == .listening { emitLevel(block, u) }
-            guard !u.segmenterEnded else { return }
+            guard !u.segmenterEnded, !u.detectorFailed else { return }
             do {
                 let probabilities = try detector.probabilities(block)
                 for event in u.segmenter.feed(probabilities: probabilities) { apply(event, u) }
             } catch {
+                u.detectorFailed = true // um .failed só; o detector não é mais chamado
                 u.onEvent(.failed(Self.describe(error)))
                 beginFinishing(u)
             }
@@ -137,6 +141,7 @@ public final class DictationSession {
         case .speechStarted:
             break
         case .segmentClosed(let start, let end):
+            u.previewAbort?.abort()
             let index = u.closedTexts.count
             let lo = min(max(start, 0), u.audio.count)
             let hi = min(max(end, lo), u.audio.count)
@@ -156,6 +161,7 @@ public final class DictationSession {
     /// Para a fonte e fecha o fluxo; o consumidor ainda processa o que já chegou.
     private func beginFinishing(_ u: Utterance) {
         if state == .listening { state = .finishing }
+        u.previewAbort?.abort()
         endAudio(u)
     }
 
@@ -171,7 +177,15 @@ public final class DictationSession {
     private func audioDidEnd(_ u: Utterance) {
         guard current === u else { return }
         if !u.segmenterEnded {
-            for event in u.segmenter.finish() { apply(event, u) }
+            for event in u.segmenter.finish() {
+                // Parou no meio da fala: o segmento vai até a última amostra recebida,
+                // inclusive a sobra (< 512) que o detector ainda não classificou.
+                if case .segmentClosed(let start, _) = event {
+                    apply(.segmentClosed(start: start, end: u.audio.count), u)
+                } else {
+                    apply(event, u)
+                }
+            }
         }
         u.audioDrained = true
         beginFinishing(u)
@@ -220,20 +234,24 @@ public final class DictationSession {
               let start = u.segmenter.openSegmentStart, start < u.audio.count,
               u.audio.count - start >= Self.minPreviewSamples else { return }
         u.busy = true
-        let samples = Array(u.audio[start...])
+        let signal = AbortSignal()
+        u.previewAbort = signal
+        let samples = Array(u.audio[max(start, u.audio.count - Self.maxPreviewSamples)...])
         let transcriber = transcriber
         let prompt = prompt
         Task { [weak self] in
-            let text = try? await transcriber.transcribe(samples, prompt: prompt)
-            self?.previewDone(text, start: start, u)
+            // Erro ou abort numa prévia não é .failed: o segmento fechado ainda vai ser transcrito.
+            let text = try? await transcriber.transcribe(samples, prompt: prompt, abort: signal)
+            self?.previewDone(text, start: start, signal: signal, u)
         }
     }
 
-    private func previewDone(_ text: String?, start: Int, _ u: Utterance) {
+    private func previewDone(_ text: String?, start: Int, signal: AbortSignal, _ u: Utterance) {
         u.busy = false
+        u.previewAbort = nil
         guard current === u else { return }
-        // Só vale se o mesmo segmento continua aberto (senão o texto já é de um fechado).
-        if state == .listening, let text, u.segmenter.openSegmentStart == start {
+        // Só vale se não foi abortada e o mesmo segmento continua aberto.
+        if state == .listening, !signal.isAborted, let text, u.segmenter.openSegmentStart == start {
             u.onEvent(.partial(Self.join(u.closedTexts.compactMap { $0 } + [text])))
         }
         pump(u)
@@ -283,7 +301,10 @@ private final class Utterance {
     var closedTexts: [String?] = []
     var queue: [Job] = []
     var busy = false
+    /// Sinal da prévia em andamento (nil se não há prévia rodando).
+    var previewAbort: AbortSignal?
     var segmenterEnded = false
+    var detectorFailed = false
     var audioStopped = false
     var audioDrained = false
 

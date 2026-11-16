@@ -67,6 +67,28 @@ struct WhisperIntegrationTests {
         #expect(probs.contains { $0 >= 0.5 })
     }
 
+    @Test func abortStopsDecodePromptly() async throws {
+        let transcriber = try #require(sharedTranscriber)
+        let samples = Array(try loadWav16k(fixtureURL("longo.wav")).prefix(25 * 16_000))
+        let ifood = try loadWav16k(fixtureURL("ifood.wav"))
+        _ = try await transcriber.transcribe(ifood, prompt: "") // aquece
+        let clock = ContinuousClock()
+        let full = try await clock.measure { _ = try await transcriber.transcribe(samples, prompt: "") }
+        let signal = AbortSignal()
+        Task {
+            try await Task.sleep(for: .milliseconds(100))
+            signal.abort()
+        }
+        var thrown: Error?
+        let aborted = await clock.measure {
+            do { _ = try await transcriber.transcribe(samples, prompt: "", abort: signal) } catch { thrown = error }
+        }
+        #expect(thrown as? TranscriberError == .aborted)
+        #expect(aborted < full / 2, "abortado em \(aborted), inteiro em \(full)")
+        // Depois de abortar, o mesmo contexto continua transcrevendo.
+        #expect(normalized(try await transcriber.transcribe(ifood, prompt: "")).contains("ifood"))
+    }
+
     @Test func unloadFreesAndReloads() async throws {
         let transcriber = try #require(sharedTranscriber)
         let samples = try loadWav16k(fixtureURL("ifood.wav"))

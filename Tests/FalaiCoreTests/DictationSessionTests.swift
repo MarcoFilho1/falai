@@ -28,9 +28,9 @@ final class EventLog {
 /// Espera a condição ficar verdadeira (verificando a cada 10 ms) ou o prazo acabar.
 @MainActor
 @discardableResult
-func waitUntil(_ timeout: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
+func waitUntil(_ timeout: Duration = .seconds(5), _ condition: () async -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + timeout
-    while !condition() {
+    while await !condition() {
         if ContinuousClock.now >= deadline { return false }
         try? await Task.sleep(for: .milliseconds(10))
     }
@@ -61,7 +61,7 @@ struct DictationSessionTests {
         #expect(log.events.first == .listening)
         #expect(log.events.last == .final(""))
         #expect(log.finals == [""])
-        #expect(await transcriber.calls.isEmpty)
+        #expect(await transcriber.allCalls.isEmpty)
         #expect(session.state == .idle)
     }
 
@@ -73,7 +73,7 @@ struct DictationSessionTests {
         try session.start(onEvent: log.record)
         #expect(await waitUntil { !log.finals.isEmpty })
         #expect(log.finals == ["trecho 1 trecho 2"])
-        let calls = await transcriber.calls
+        let calls = await transcriber.allCalls
         #expect(calls.count == 2)
         // Segmentos fechados têm a fala inteira (≥ 2 s); uma prévia seria menor.
         #expect(calls.allSatisfy { $0 >= 32_000 })
@@ -178,6 +178,92 @@ struct DictationSessionTests {
         #expect(log.failures == ["microfone desconectado"])
         #expect(log.events.last == .final("trecho 1"))
         #expect(session.state == .idle)
+        // O segmento vai até a última amostra recebida (20 blocos de 1600), inclusive
+        // a sobra < 512 que o detector ainda não tinha classificado.
+        #expect(await transcriber.closedCalls == [32_000])
+    }
+
+    @Test func detectorFailureReportedOnce() async throws {
+        let session = makeSession(QuickSource(seconds: 2), FailingDetector(), RecordingTranscriber())
+        let log = EventLog()
+        try session.start(onEvent: log.record)
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(log.failures == ["detector quebrado"])
+        #expect(log.finals == [""])
+    }
+
+    @Test func segmentClosingAbortsPreview() async throws {
+        // Áudio 5× mais rápido que o relógio; prévia levaria 2 s se não fosse abortada.
+        let transcriber = RecordingTranscriber(previewDelay: .seconds(2))
+        let script: [(speech: Bool, seconds: Double)] = [(true, 2), (false, 1.6)]
+        let session = makeSession(PacedSource(seconds: 3.6, interval: 0.02), ScriptedDetector(script), transcriber,
+                                  preview: .milliseconds(20))
+        let log = EventLog()
+        let started = ContinuousClock.now
+        try session.start(onEvent: log.record)
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(ContinuousClock.now - started < .milliseconds(1_500))
+        #expect(log.finals == ["trecho 1"])
+        #expect(log.partials.isEmpty) // prévia abortada não vira .partial
+        #expect(log.failures.isEmpty) // nem .failed
+        let calls = await transcriber.log
+        let preview = try #require(calls.first { $0.preview })
+        let closed = try #require(calls.first { !$0.preview })
+        #expect(closed.started - preview.started < .seconds(1))
+        #expect(calls.filter { !$0.preview }.count == 1)
+        #expect(await transcriber.abortedPreviews >= 1)
+        #expect(await transcriber.maxConcurrent == 1)
+    }
+
+    @Test func stopAbortsPreview() async throws {
+        let transcriber = RecordingTranscriber(previewDelay: .seconds(2))
+        let session = makeSession(RealTimeSource(seconds: 10), ScriptedDetector([(true, 10)]), transcriber,
+                                  preview: .milliseconds(50))
+        let log = EventLog()
+        try session.start(onEvent: log.record)
+        #expect(await waitUntil { await !transcriber.previewCalls.isEmpty })
+        let stopped = ContinuousClock.now
+        session.stop()
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(ContinuousClock.now - stopped < .seconds(1))
+        #expect(log.finals == ["trecho 1"])
+        #expect(log.partials.isEmpty)
+        #expect(log.failures.isEmpty)
+        #expect(await transcriber.closedCalls.count == 1)
+        #expect(await transcriber.abortedPreviews == 1)
+    }
+
+    @Test func previewsInterleavedWithClosedSegments() async throws {
+        let transcriber = RecordingTranscriber(delay: .milliseconds(10), previewDelay: .milliseconds(30))
+        let script: [(speech: Bool, seconds: Double)] = [(true, 1.5), (false, 0.6), (true, 1.5), (false, 1.6)]
+        let session = makeSession(PacedSource(seconds: 5.2, interval: 0.03), ScriptedDetector(script), transcriber,
+                                  preview: .milliseconds(20))
+        let log = EventLog()
+        try session.start(onEvent: log.record)
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(log.finals == ["trecho 1 trecho 2"])
+        // Segmentos fechados pelo tamanho: [0, 47·512 + 3200) e [66·512 − 3200, 113·512 + 3200).
+        let closedSizes = [27_264, 30_464]
+        #expect(await transcriber.closedCalls == closedSizes)
+        let previews = await transcriber.previewCalls
+        #expect(previews.count >= 2)
+        #expect(!previews.contains { closedSizes.contains($0) })
+        let calls = await transcriber.log
+        let firstClosed = try #require(calls.firstIndex { !$0.preview })
+        #expect(calls[firstClosed...].contains { $0.preview }) // prévia do 2º segmento depois do 1º fechado
+        #expect(!log.partials.isEmpty)
+        #expect(await transcriber.maxConcurrent == 1)
+    }
+
+    @Test func previewUsesLastEightSeconds() async throws {
+        let transcriber = RecordingTranscriber()
+        let session = makeSession(PacedSource(seconds: 12, interval: 0.005), ScriptedDetector([(true, 12)]), transcriber,
+                                  preview: .milliseconds(10))
+        let log = EventLog()
+        try session.start(onEvent: log.record)
+        #expect(await waitUntil { await transcriber.previewCalls.contains(128_000) })
+        session.cancel()
+        #expect(await transcriber.previewCalls.allSatisfy { $0 <= 128_000 })
     }
 
     @Test func transcriptionFailureKeepsOtherSegments() async throws {
@@ -243,19 +329,16 @@ struct DictationSessionIntegrationTests {
         // O arquivo termina com só 0,8 s de silêncio: no fim dele, encerra como o atalho faria.
         source.onEnd = { Task { @MainActor in session.stop() } }
         let log = EventLog()
-        let clock = ContinuousClock()
-        let started = clock.now
         try session.start(onEvent: log.record)
         #expect(await waitUntil(.seconds(180)) { !log.finals.isEmpty })
         let final = try #require(log.finals.first)
-        print("longAudioKeepsEverything (\(clock.now - started)): \"\(final)\"")
         #expect(log.failures.isEmpty)
         let text = normalized(final)
         let keywords = try String(contentsOf: fixtureURL("longo.txt"), encoding: .utf8)
             .split(whereSeparator: \.isNewline).map { normalized(String($0)) }
         #expect(keywords.count == 12)
         for word in keywords {
-            #expect(text.contains(word), "faltou \"\(word)\"")
+            #expect(text.contains(word), "faltou \"\(word)\" em \"\(final)\"")
         }
     }
 }

@@ -40,26 +40,66 @@ final class ScriptedDetector: SpeechDetector {
     }
 }
 
-/// Devolve "trecho N" (N = número da chamada), registra o tamanho de cada chamada
-/// e quantas rodaram ao mesmo tempo. Atraso e chamadas que falham são configuráveis.
+/// Detector que sempre falha.
+final class FailingDetector: SpeechDetector {
+    struct Broken: LocalizedError {
+        var errorDescription: String? { "detector quebrado" }
+    }
+
+    func probabilities(_ samples: [Float]) throws -> [Float] { throw Broken() }
+    func reset() {}
+}
+
+/// Transcritor falso. Chamadas com `abort` são prévias (a sessão só passa o sinal
+/// nelas): devolvem "prévia" depois de `previewDelay`, ou lançam `.aborted` assim que
+/// o sinal é acionado. Chamadas sem `abort` são segmentos fechados: devolvem
+/// "trecho N" (N = número do segmento fechado) depois de `delay`.
+/// Registra tamanho, tipo e hora de início de cada chamada, e quantas rodaram juntas.
 actor RecordingTranscriber: Transcribing {
-    private(set) var calls: [Int] = []
+    struct Call {
+        let samples: Int
+        let preview: Bool
+        let started: ContinuousClock.Instant
+    }
+
+    private(set) var log: [Call] = []
     private(set) var maxConcurrent = 0
+    private(set) var abortedPreviews = 0
     private var inFlight = 0
+    private var closedCount = 0
     private let delay: Duration
+    private let previewDelay: Duration
     private let failingCalls: Set<Int>
 
-    init(delay: Duration = .zero, failingCalls: Set<Int> = []) {
+    init(delay: Duration = .zero, previewDelay: Duration = .zero, failingCalls: Set<Int> = []) {
         self.delay = delay
+        self.previewDelay = previewDelay
         self.failingCalls = failingCalls
     }
 
-    func transcribe(_ samples: [Float], prompt: String) async throws -> String {
-        calls.append(samples.count)
-        let n = calls.count
+    var allCalls: [Int] { log.map(\.samples) }
+    var closedCalls: [Int] { log.filter { !$0.preview }.map(\.samples) }
+    var previewCalls: [Int] { log.filter(\.preview).map(\.samples) }
+
+    func transcribe(_ samples: [Float], prompt: String, abort: AbortSignal?) async throws -> String {
+        log.append(Call(samples: samples.count, preview: abort != nil, started: .now))
         inFlight += 1
         maxConcurrent = max(maxConcurrent, inFlight)
         defer { inFlight -= 1 }
+        if let abort {
+            let deadline = ContinuousClock.now + previewDelay
+            repeat {
+                if abort.isAborted {
+                    abortedPreviews += 1
+                    throw TranscriberError.aborted
+                }
+                if ContinuousClock.now >= deadline { break }
+                try await Task.sleep(for: .milliseconds(5))
+            } while true
+            return "prévia"
+        }
+        closedCount += 1
+        let n = closedCount
         if delay > .zero { try await Task.sleep(for: delay) }
         if failingCalls.contains(n) { throw TranscriberError.decodeFailed }
         return "trecho \(n)"
@@ -73,26 +113,27 @@ struct FakeUnplugged: LocalizedError {
 }
 
 /// Fonte de áudio falsa: entrega blocos de amplitude constante numa fila de fundo.
-/// `failAfterBlocks` chama `onError` depois de N blocos; `realTime` dorme a duração
-/// de cada bloco entre um e outro.
+/// `failAfterBlocks` chama `onError` depois de N blocos; `blockInterval` dorme entre
+/// um bloco e outro (tempo real ou acelerado).
 class BlockSource: AudioSource, @unchecked Sendable {
     let seconds: Double
     let blockSeconds: Double
     let amplitude: Float
     let failAfterBlocks: Int?
-    let realTime: Bool
+    /// Espera entre blocos (segundos de relógio); nil = sem esperar.
+    let blockInterval: Double?
 
     private let lock = NSLock()
     private var stopped = false
     private var _startCount = 0
     private var _stopCount = 0
 
-    init(seconds: Double, blockSeconds: Double = 0.1, amplitude: Float = 0.1, failAfterBlocks: Int? = nil, realTime: Bool = false) {
+    init(seconds: Double, blockSeconds: Double = 0.1, amplitude: Float = 0.1, failAfterBlocks: Int? = nil, blockInterval: Double? = nil) {
         self.seconds = seconds
         self.blockSeconds = blockSeconds
         self.amplitude = amplitude
         self.failAfterBlocks = failAfterBlocks
-        self.realTime = realTime
+        self.blockInterval = blockInterval
     }
 
     var startCount: Int { lock.withLock { _startCount } }
@@ -115,7 +156,7 @@ class BlockSource: AudioSource, @unchecked Sendable {
                     return
                 }
                 onSamples(block)
-                if realTime { Thread.sleep(forTimeInterval: blockSeconds) }
+                if let blockInterval { Thread.sleep(forTimeInterval: blockInterval) }
             }
         }
     }
@@ -141,6 +182,14 @@ final class FailingSource: BlockSource, @unchecked Sendable {
 /// Entrega blocos de 0,1 s no ritmo do relógio, como um microfone.
 final class RealTimeSource: BlockSource, @unchecked Sendable {
     init(seconds: Double) {
-        super.init(seconds: seconds, realTime: true)
+        super.init(seconds: seconds, blockInterval: 0.1)
+    }
+}
+
+/// Blocos de 0,1 s a cada `interval` segundos de relógio (tempo real acelerado), para
+/// prévias e segmentos fechados se intercalarem sem o teste demorar.
+final class PacedSource: BlockSource, @unchecked Sendable {
+    init(seconds: Double, interval: Double) {
+        super.init(seconds: seconds, blockInterval: interval)
     }
 }

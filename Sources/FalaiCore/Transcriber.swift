@@ -6,11 +6,33 @@ public enum TranscriberError: Error, Equatable {
     case modelLoadFailed(String)
     /// `whisper_full` falhou: diferente de "não havia fala" (que devolve "").
     case decodeFailed
+    /// A decodificação foi interrompida por um `AbortSignal` (não é falha).
+    case aborted
 }
 
 public protocol Transcribing: Actor {
-    func transcribe(_ samples: [Float], prompt: String) async throws -> String
+    /// `abort` interrompe esta chamada mesmo com o actor ocupado (prévias).
+    func transcribe(_ samples: [Float], prompt: String, abort: AbortSignal?) async throws -> String
     func unload()
+}
+
+extension Transcribing {
+    public func transcribe(_ samples: [Float], prompt: String) async throws -> String {
+        try await transcribe(samples, prompt: prompt, abort: nil)
+    }
+}
+
+/// Sinal para interromper uma transcrição em andamento, de qualquer thread.
+/// O whisper.cpp consulta `isAborted` durante o encoder/decoder (`abort_callback`).
+public final class AbortSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var aborted = false
+
+    public init() {}
+
+    public func abort() { lock.withLock { aborted = true } }
+
+    public var isAborted: Bool { lock.withLock { aborted } }
 }
 
 /// Whisper local. Carrega o modelo na primeira chamada; o actor garante que
@@ -40,8 +62,9 @@ public actor WhisperTranscriber: Transcribing {
         words.joined(separator: ", ") + "."
     }
 
-    public func transcribe(_ samples: [Float], prompt: String) async throws -> String {
+    public func transcribe(_ samples: [Float], prompt: String, abort: AbortSignal?) async throws -> String {
         let ctx = try loadIfNeeded()
+        if abort?.isAborted == true { throw TranscriberError.aborted }
         guard !samples.isEmpty else { return "" }
         var params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
         params.translate = false
@@ -52,6 +75,13 @@ public actor WhisperTranscriber: Transcribing {
         params.print_realtime = false
         params.print_timestamps = false
         params.print_special = false
+        if let abort {
+            params.abort_callback = { data in
+                guard let data else { return false }
+                return Unmanaged<AbortSignal>.fromOpaque(data).takeUnretainedValue().isAborted
+            }
+            params.abort_callback_user_data = Unmanaged.passUnretained(abort).toOpaque()
+        }
         let status: Int32 = "pt".withCString { language in
             prompt.withCString { promptPtr in
                 vadModelURL.path.withCString { vadPtr in
@@ -65,6 +95,8 @@ public actor WhisperTranscriber: Transcribing {
                 }
             }
         }
+        withExtendedLifetime(abort) {}
+        if abort?.isAborted == true { throw TranscriberError.aborted }
         guard status == 0 else { throw TranscriberError.decodeFailed }
         var text = ""
         for i in 0..<whisper_full_n_segments(ctx) {
