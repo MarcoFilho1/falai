@@ -26,9 +26,10 @@ final class EventLog {
 }
 
 /// Espera a condição ficar verdadeira (verificando a cada 10 ms) ou o prazo acabar.
+/// Prazo folgado: com a máquina carregada as fontes falsas atrasam.
 @MainActor
 @discardableResult
-func waitUntil(_ timeout: Duration = .seconds(5), _ condition: () async -> Bool) async -> Bool {
+func waitUntil(_ timeout: Duration = .seconds(20), _ condition: () async -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + timeout
     while await !condition() {
         if ContinuousClock.now >= deadline { return false }
@@ -193,8 +194,10 @@ struct DictationSessionTests {
     }
 
     @Test func segmentClosingAbortsPreview() async throws {
-        // Áudio 5× mais rápido que o relógio; prévia levaria 2 s se não fosse abortada.
-        let transcriber = RecordingTranscriber(previewDelay: .seconds(2))
+        // Áudio 5× mais rápido que o relógio; a prévia levaria 60 s se não fosse abortada.
+        // Limites folgados (10 s) para não depender da carga da máquina: sem abort, nada
+        // disso aconteceria antes de 60 s.
+        let transcriber = RecordingTranscriber(previewDelay: .seconds(60))
         let script: [(speech: Bool, seconds: Double)] = [(true, 2), (false, 1.6)]
         let session = makeSession(PacedSource(seconds: 3.6, interval: 0.02), ScriptedDetector(script), transcriber,
                                   preview: .milliseconds(20))
@@ -202,21 +205,21 @@ struct DictationSessionTests {
         let started = ContinuousClock.now
         try session.start(onEvent: log.record)
         #expect(await waitUntil { !log.finals.isEmpty })
-        #expect(ContinuousClock.now - started < .milliseconds(1_500))
+        #expect(ContinuousClock.now - started < .seconds(10))
         #expect(log.finals == ["trecho 1"])
         #expect(log.partials.isEmpty) // prévia abortada não vira .partial
         #expect(log.failures.isEmpty) // nem .failed
         let calls = await transcriber.log
         let preview = try #require(calls.first { $0.preview })
         let closed = try #require(calls.first { !$0.preview })
-        #expect(closed.started - preview.started < .seconds(1))
+        #expect(closed.started - preview.started < .seconds(10))
         #expect(calls.filter { !$0.preview }.count == 1)
         #expect(await transcriber.abortedPreviews >= 1)
         #expect(await transcriber.maxConcurrent == 1)
     }
 
     @Test func stopAbortsPreview() async throws {
-        let transcriber = RecordingTranscriber(previewDelay: .seconds(2))
+        let transcriber = RecordingTranscriber(previewDelay: .seconds(60))
         let session = makeSession(RealTimeSource(seconds: 10), ScriptedDetector([(true, 10)]), transcriber,
                                   preview: .milliseconds(50))
         let log = EventLog()
@@ -225,7 +228,7 @@ struct DictationSessionTests {
         let stopped = ContinuousClock.now
         session.stop()
         #expect(await waitUntil { !log.finals.isEmpty })
-        #expect(ContinuousClock.now - stopped < .seconds(1))
+        #expect(ContinuousClock.now - stopped < .seconds(10)) // sem abort: ≥ 60 s
         #expect(log.finals == ["trecho 1"])
         #expect(log.partials.isEmpty)
         #expect(log.failures.isEmpty)
@@ -308,37 +311,32 @@ struct DictationSessionTests {
 
 // MARK: - Integração com modelos reais
 
-private let realModels: ModelStore? = {
-    guard let dir = testModelsDirectory else { return nil }
-    let store = ModelStore(directory: dir)
-    return store.isInstalled(.turbo) && store.isVADInstalled ? store : nil
-}()
-
-@Suite(.enabled(if: realModels != nil, "FALAI_TEST_MODELS sem turbo + VAD"))
-@MainActor
-struct DictationSessionIntegrationTests {
-    @Test func longAudioKeepsEverything() async throws {
-        let store = try #require(realModels)
-        let source = FileAudioSource(url: fixtureURL("longo.wav"))
-        let session = DictationSession(
-            source: source,
-            detector: try SileroDetector(modelURL: store.vadURL),
-            transcriber: WhisperTranscriber(modelURL: store.url(for: .turbo), vadModelURL: store.vadURL),
-            settings: .defaults
-        )
-        // O arquivo termina com só 0,8 s de silêncio: no fim dele, encerra como o atalho faria.
-        source.onEnd = { Task { @MainActor in session.stop() } }
-        let log = EventLog()
-        try session.start(onEvent: log.record)
-        #expect(await waitUntil(.seconds(180)) { !log.finals.isEmpty })
-        let final = try #require(log.finals.first)
-        #expect(log.failures.isEmpty)
-        let text = normalized(final)
-        let keywords = try String(contentsOf: fixtureURL("longo.txt"), encoding: .utf8)
-            .split(whereSeparator: \.isNewline).map { normalized(String($0)) }
-        #expect(keywords.count == 12)
-        for word in keywords {
-            #expect(text.contains(word), "faltou \"\(word)\" em \"\(final)\"")
+extension RealModelTests {
+    @Suite @MainActor
+    struct DictationSessionIntegrationTests {
+        @Test func longAudioKeepsEverything() async throws {
+            let store = try #require(testModels)
+            let source = FileAudioSource(url: fixtureURL("longo.wav"))
+            let session = DictationSession(
+                source: source,
+                detector: try SileroDetector(modelURL: store.vadURL),
+                transcriber: try #require(sharedTestTranscriber),
+                settings: .defaults
+            )
+            // O arquivo termina com só 0,8 s de silêncio: no fim dele, encerra como o atalho faria.
+            source.onEnd = { Task { @MainActor in session.stop() } }
+            let log = EventLog()
+            try session.start(onEvent: log.record)
+            #expect(await waitUntil(.seconds(180)) { !log.finals.isEmpty })
+            let final = try #require(log.finals.first)
+            #expect(log.failures.isEmpty)
+            let text = normalized(final)
+            let keywords = try String(contentsOf: fixtureURL("longo.txt"), encoding: .utf8)
+                .split(whereSeparator: \.isNewline).map { normalized(String($0)) }
+            #expect(keywords.count == 12)
+            for word in keywords {
+                #expect(text.contains(word), "faltou \"\(word)\" em \"\(final)\"")
+            }
         }
     }
 }

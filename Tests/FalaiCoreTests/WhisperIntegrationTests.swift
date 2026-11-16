@@ -2,102 +2,106 @@ import Foundation
 import Testing
 @testable import FalaiCore
 
-/// Modelos reais em `FALAI_TEST_MODELS` (turbo + VAD); sem eles os testes são pulados.
-private let realModels: ModelStore? = {
-    guard let dir = testModelsDirectory else { return nil }
-    let store = ModelStore(directory: dir)
-    return store.isInstalled(.turbo) && store.isVADInstalled ? store : nil
-}()
-
-/// Um só transcritor para a suíte: carregar o turbo leva segundos.
-private let sharedTranscriber: WhisperTranscriber? = realModels.map {
-    WhisperTranscriber(modelURL: $0.url(for: .turbo), vadModelURL: $0.vadURL)
-}
-
-@Suite(.serialized, .enabled(if: realModels != nil, "FALAI_TEST_MODELS sem turbo + VAD"))
-struct WhisperIntegrationTests {
-    @Test func transcribesIfood() async throws {
-        let transcriber = try #require(sharedTranscriber)
-        let samples = try loadWav16k(fixtureURL("ifood.wav"))
-        let prompt = WhisperTranscriber.vocabularyPrompt(FalaiSettings.defaults.vocabulary)
-        if await !transcriber.isLoaded {
-            _ = try await transcriber.transcribe(samples, prompt: prompt) // aquece: carrega o modelo
+extension RealModelTests {
+    @Suite struct WhisperIntegrationTests {
+        @Test func transcribesIfood() async throws {
+            let transcriber = try #require(sharedTestTranscriber)
+            let samples = try loadWav16k(fixtureURL("ifood.wav"))
+            let prompt = WhisperTranscriber.vocabularyPrompt(FalaiSettings.defaults.vocabulary)
+            if await !transcriber.isLoaded {
+                _ = try await transcriber.transcribe(samples, prompt: prompt) // aquece: carrega o modelo
+            }
+            let clock = ContinuousClock()
+            var text = ""
+            let elapsed = try await clock.measure {
+                text = try await transcriber.transcribe(samples, prompt: prompt)
+            }
+            print("transcribesIfood (modelo carregado): \(elapsed) → \"\(text)\"")
+            let n = normalized(text)
+            #expect(n.contains("ifood"))
+            #expect(n.contains("outubro"))
         }
-        let clock = ContinuousClock()
-        var text = ""
-        let elapsed = try await clock.measure {
-            text = try await transcriber.transcribe(samples, prompt: prompt)
+
+        @Test(arguments: ["silencio.wav", "ruido.wav"])
+        func silenceGivesEmpty(_ name: String) async throws {
+            let transcriber = try #require(sharedTestTranscriber)
+            let samples = try loadWav16k(fixtureURL(name))
+            let text = try await transcriber.transcribe(samples, prompt: WhisperTranscriber.vocabularyPrompt(FalaiSettings.defaults.vocabulary))
+            #expect(text == "")
         }
-        print("transcribesIfood (modelo carregado): \(elapsed) → \"\(text)\"")
-        let n = normalized(text)
-        #expect(n.contains("ifood"))
-        #expect(n.contains("outubro"))
-    }
 
-    @Test(arguments: ["silencio.wav", "ruido.wav"])
-    func silenceGivesEmpty(_ name: String) async throws {
-        let transcriber = try #require(sharedTranscriber)
-        let samples = try loadWav16k(fixtureURL(name))
-        let text = try await transcriber.transcribe(samples, prompt: WhisperTranscriber.vocabularyPrompt(FalaiSettings.defaults.vocabulary))
-        #expect(text == "")
-    }
-
-    @Test func detectorFindsSpeech() throws {
-        let store = try #require(realModels)
-        let speech = try SileroDetector(modelURL: store.vadURL).probabilities(loadWav16k(fixtureURL("ifood.wav")))
-        #expect(!speech.isEmpty)
-        #expect(speech.contains { $0 >= 0.5 })
-        let silence = try SileroDetector(modelURL: store.vadURL).probabilities(loadWav16k(fixtureURL("silencio.wav")))
-        #expect(!silence.isEmpty)
-        #expect(!silence.contains { $0 >= 0.5 })
-    }
-
-    @Test func detectorGivesOneProbabilityPerFrameAcrossChunks() throws {
-        let store = try #require(realModels)
-        let detector = try SileroDetector(modelURL: store.vadURL)
-        let samples = try loadWav16k(fixtureURL("ifood.wav"))
-        var probs: [Float] = []
-        var i = 0
-        while i < samples.count { // pedaços de 1000 amostras, como chegam do microfone
-            let end = min(i + 1000, samples.count)
-            probs += try detector.probabilities(Array(samples[i..<end]))
-            i = end
+        @Test func detectorFindsSpeech() throws {
+            let store = try #require(testModels)
+            let speech = try SileroDetector(modelURL: store.vadURL).probabilities(loadWav16k(fixtureURL("ifood.wav")))
+            #expect(!speech.isEmpty)
+            #expect(speech.contains { $0 >= 0.5 })
+            let silence = try SileroDetector(modelURL: store.vadURL).probabilities(loadWav16k(fixtureURL("silencio.wav")))
+            #expect(!silence.isEmpty)
+            #expect(!silence.contains { $0 >= 0.5 })
         }
-        #expect(probs.count == samples.count / 512)
-        #expect(probs.contains { $0 >= 0.5 })
-    }
 
-    @Test func abortStopsDecodePromptly() async throws {
-        let transcriber = try #require(sharedTranscriber)
-        let samples = Array(try loadWav16k(fixtureURL("longo.wav")).prefix(25 * 16_000))
-        let ifood = try loadWav16k(fixtureURL("ifood.wav"))
-        _ = try await transcriber.transcribe(ifood, prompt: "") // aquece
-        let clock = ContinuousClock()
-        let full = try await clock.measure { _ = try await transcriber.transcribe(samples, prompt: "") }
-        let signal = AbortSignal()
-        Task {
-            try await Task.sleep(for: .milliseconds(100))
-            signal.abort()
+        @Test func detectorGivesOneProbabilityPerFrameAcrossChunks() throws {
+            let store = try #require(testModels)
+            let detector = try SileroDetector(modelURL: store.vadURL)
+            let samples = try loadWav16k(fixtureURL("ifood.wav"))
+            var probs: [Float] = []
+            var i = 0
+            while i < samples.count { // pedaços de 1000 amostras, como chegam do microfone
+                let end = min(i + 1000, samples.count)
+                probs += try detector.probabilities(Array(samples[i..<end]))
+                i = end
+            }
+            #expect(probs.count == samples.count / 512)
+            #expect(probs.contains { $0 >= 0.5 })
         }
-        var thrown: Error?
-        let aborted = await clock.measure {
-            do { _ = try await transcriber.transcribe(samples, prompt: "", abort: signal) } catch { thrown = error }
-        }
-        #expect(thrown as? TranscriberError == .aborted)
-        #expect(aborted < full / 2, "abortado em \(aborted), inteiro em \(full)")
-        // Depois de abortar, o mesmo contexto continua transcrevendo.
-        #expect(normalized(try await transcriber.transcribe(ifood, prompt: "")).contains("ifood"))
-    }
 
-    @Test func unloadFreesAndReloads() async throws {
-        let transcriber = try #require(sharedTranscriber)
-        let samples = try loadWav16k(fixtureURL("ifood.wav"))
-        _ = try await transcriber.transcribe(samples, prompt: "")
-        #expect(await transcriber.isLoaded)
-        await transcriber.unload()
-        #expect(await transcriber.isLoaded == false)
-        let text = try await transcriber.transcribe(samples, prompt: "")
-        #expect(normalized(text).contains("outubro"))
+        /// Medido no M5 (Metal, carga ~8–13): o encoder leva ~0,5–0,9 s e não para no
+        /// meio; o abort pula o decoder (e o encoder, se chega antes dele). Uma prévia de 8 s
+        /// abortada no pior momento voltou em ≤ 0,98 s; o limite de 3 s dá 3× de folga.
+        @Test func abortedPreviewReturnsBoundedAndTranscriberRecovers() async throws {
+            let transcriber = try #require(sharedTestTranscriber)
+            let preview = Array(try loadWav16k(fixtureURL("longo.wav")).prefix(8 * 16_000)) // janela da prévia
+            let ifood = try loadWav16k(fixtureURL("ifood.wav"))
+            _ = try await transcriber.transcribe(ifood, prompt: "") // carrega o modelo
+            let clock = ContinuousClock()
+
+            // Já abortado antes de começar: nem VAD nem encoder.
+            let early = AbortSignal()
+            early.abort()
+            var earlyError: Error?
+            let earlyTime = await clock.measure {
+                do { _ = try await transcriber.transcribe(preview, prompt: "", abort: early) } catch { earlyError = error }
+            }
+            #expect(earlyError as? TranscriberError == .aborted)
+            #expect(earlyTime < .milliseconds(100))
+
+            // Abortado 200 ms depois de começar: no meio do encoder, o pior momento.
+            let late = AbortSignal()
+            Task {
+                try await Task.sleep(for: .milliseconds(200))
+                late.abort()
+            }
+            var lateError: Error?
+            let lateTime = await clock.measure {
+                do { _ = try await transcriber.transcribe(preview, prompt: "", abort: late) } catch { lateError = error }
+            }
+            #expect(lateError as? TranscriberError == .aborted)
+            #expect(lateTime < .seconds(3), "prévia de 8 s abortada voltou em \(lateTime)")
+
+            // O mesmo contexto continua transcrevendo.
+            #expect(normalized(try await transcriber.transcribe(ifood, prompt: "")).contains("ifood"))
+        }
+
+        @Test func unloadFreesAndReloads() async throws {
+            let transcriber = try #require(sharedTestTranscriber)
+            let samples = try loadWav16k(fixtureURL("ifood.wav"))
+            _ = try await transcriber.transcribe(samples, prompt: "")
+            #expect(await transcriber.isLoaded)
+            await transcriber.unload()
+            #expect(await transcriber.isLoaded == false)
+            let text = try await transcriber.transcribe(samples, prompt: "")
+            #expect(normalized(text).contains("outubro"))
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 import AVFoundation
 import Foundation
+import Testing
+@testable import FalaiCore
 
 /// Pasta `Tests/Fixtures`, achada a partir deste arquivo (sem recursos do SwiftPM).
 func fixtureURL(_ name: String, file: String = #filePath) -> URL {
@@ -34,3 +36,20 @@ var testModelsDirectory: URL? {
     guard let path = ProcessInfo.processInfo.environment["FALAI_TEST_MODELS"], !path.isEmpty else { return nil }
     return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
 }
+
+/// Modelos reais em `FALAI_TEST_MODELS` (turbo + VAD), ou nil (testes pulados).
+let testModels: ModelStore? = {
+    guard let dir = testModelsDirectory else { return nil }
+    let store = ModelStore(directory: dir)
+    return store.isInstalled(.turbo) && store.isVADInstalled ? store : nil
+}()
+
+/// Um só transcritor para todos os testes com modelo: carregar o turbo leva segundos.
+let sharedTestTranscriber: WhisperTranscriber? = testModels.map {
+    WhisperTranscriber(modelURL: $0.url(for: .turbo), vadModelURL: $0.vadURL)
+}
+
+/// Pai de todas as suítes que usam modelos reais. `.serialized` vale para as suítes
+/// filhas também: uma de cada vez na GPU, em vez de várias brigando por ela.
+@Suite(.serialized, .enabled(if: testModels != nil, "FALAI_TEST_MODELS sem turbo + VAD"))
+struct RealModelTests {}

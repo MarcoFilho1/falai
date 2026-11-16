@@ -76,11 +76,20 @@ public actor WhisperTranscriber: Transcribing {
         params.print_timestamps = false
         params.print_special = false
         if let abort {
+            // Medido no M5 (Metal): o encoder (~0,5–0,9 s, sempre a janela de 30 s) não para
+            // no meio; o `abort_callback` só age depois dele, no decoder. Por isso também o
+            // `encoder_begin_callback`: um abort que chega durante o VAD/mel pula o encoder.
+            let user = Unmanaged.passUnretained(abort).toOpaque()
             params.abort_callback = { data in
                 guard let data else { return false }
                 return Unmanaged<AbortSignal>.fromOpaque(data).takeUnretainedValue().isAborted
             }
-            params.abort_callback_user_data = Unmanaged.passUnretained(abort).toOpaque()
+            params.abort_callback_user_data = user
+            params.encoder_begin_callback = { _, _, data in
+                guard let data else { return true }
+                return !Unmanaged<AbortSignal>.fromOpaque(data).takeUnretainedValue().isAborted
+            }
+            params.encoder_begin_callback_user_data = user
         }
         let status: Int32 = "pt".withCString { language in
             prompt.withCString { promptPtr in
