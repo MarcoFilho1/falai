@@ -41,4 +41,34 @@ struct PasteboardSnapshotTests {
         snap.restore(to: pb)
         #expect(pb.pasteboardItems?.isEmpty ?? true)
     }
+
+    @Test func restoreSkippedWhenUserCopiedMeanwhile() {
+        let pb = makePasteboard()
+        defer { pb.releaseGlobally() }
+        pb.clearContents()
+        pb.setString("antes", forType: .string)
+        let snap = PasteboardSnapshot.capture(pb)
+        pb.clearContents()
+        pb.setString("ditado", forType: .string)
+        let ours = pb.changeCount
+        pb.clearContents()
+        pb.setString("copiado pelo usuário", forType: .string)
+
+        #expect(snap.restore(to: pb, ifUnchangedSince: ours) == false)
+        #expect(pb.string(forType: .string) == "copiado pelo usuário")
+    }
+
+    @Test func restoreHappensWhenUntouched() {
+        let pb = makePasteboard()
+        defer { pb.releaseGlobally() }
+        pb.clearContents()
+        pb.setString("antes", forType: .string)
+        let snap = PasteboardSnapshot.capture(pb)
+        pb.clearContents()
+        pb.setString("ditado", forType: .string)
+        let ours = pb.changeCount
+
+        #expect(snap.restore(to: pb, ifUnchangedSince: ours) == true)
+        #expect(pb.string(forType: .string) == "antes")
+    }
 }

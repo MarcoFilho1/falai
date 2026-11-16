@@ -5,12 +5,26 @@ import FalaiCore
 @MainActor
 final class TextInserter {
     private let pasteboard: NSPasteboard
+    /// A inserção anterior; a próxima espera ela acabar (uma por vez, nunca duas
+    /// colagens trocando a área de transferência ao mesmo tempo).
+    private var last: Task<InsertOutcome, Never>?
 
     init(pasteboard: NSPasteboard = .general) {
         self.pasteboard = pasteboard
     }
 
     func insert(_ text: String, pressEnter: Bool) async -> InsertOutcome {
+        let previous = last
+        let task = Task { @MainActor [weak self] () -> InsertOutcome in
+            _ = await previous?.value
+            guard let self else { return .skippedEmpty }
+            return await self.perform(text, pressEnter: pressEnter)
+        }
+        last = task
+        return await task.value
+    }
+
+    private func perform(_ text: String, pressEnter: Bool) async -> InsertOutcome {
         let outcome = InsertPlan.decide(
             text: text,
             secureInput: IsSecureEventInputEnabled(),
@@ -27,11 +41,13 @@ final class TextInserter {
             let snapshot = PasteboardSnapshot.capture(pasteboard)
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
+            let ours = pasteboard.changeCount
             post(key: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
             try? await Task.sleep(nanoseconds: 150_000_000)
             if pressEnter { post(key: CGKeyCode(kVK_Return), flags: []) }
             try? await Task.sleep(nanoseconds: 300_000_000)
-            snapshot.restore(to: pasteboard)
+            // Se a pessoa copiou algo nesse meio-tempo, a cópia dela vale mais que a antiga.
+            snapshot.restore(to: pasteboard, ifUnchangedSince: ours)
             return outcome
         }
     }

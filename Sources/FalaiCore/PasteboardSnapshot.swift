@@ -22,4 +22,14 @@ public struct PasteboardSnapshot {
         }
         if !restored.isEmpty { pb.writeObjects(restored) }
     }
+
+    /// Restaura só se ninguém mexeu na área de transferência depois da nossa escrita
+    /// (`changeCount` ainda igual a `ourChangeCount`). Se a pessoa copiou outra coisa
+    /// nesse meio-tempo, a cópia dela fica. Devolve se restaurou.
+    @discardableResult
+    public func restore(to pb: NSPasteboard, ifUnchangedSince ourChangeCount: Int) -> Bool {
+        guard pb.changeCount == ourChangeCount else { return false }
+        restore(to: pb)
+        return true
+    }
 }
