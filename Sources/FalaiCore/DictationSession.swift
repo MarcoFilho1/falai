@@ -6,8 +6,11 @@ public enum DictationEvent: Equatable {
     case level(Float)
     /// Segmentos fechados + prévia do segmento aberto.
     case partial(String)
-    /// Uma vez por ditado (vazio se nada foi dito).
+    /// Uma vez por ditado (vazio se nada foi dito); sempre vem, a menos que `cancel()`.
     case final(String)
+    /// Motivo legível em pt-BR. Não encerra o ditado: pode vir mais de uma vez (um
+    /// trecho que não transcreveu, o microfone que sumiu) e o `.final` ainda vem depois
+    /// com o que deu para salvar, a menos que `cancel()`.
     case failed(String)
 }
 
@@ -26,8 +29,14 @@ public enum DictationState: Equatable {
 /// - Fim da fala, `stop()` ou erro da fonte → `.finishing`; o áudio já recebido é
 ///   processado, os segmentos pendentes terminam e sai um único `.final`.
 ///
+/// - O modo vem de `start(mode:)` ou, sem ele, de `settings.mode`. Em `.holdToTalk` o
+///   silêncio nunca encerra: só `stop()` (soltar a tecla).
+///
 /// O áudio chega numa thread qualquer e entra num `AsyncStream` (ordem garantida); o
 /// resto roda no main actor. O detector (Silero em quadros de 512 amostras) é barato.
+///
+/// Sempre chame `cancel()` (ou `stop()` e espere o `.final`) antes de soltar uma sessão
+/// no meio de um ditado: senão a tarefa que lê o áudio fica esperando para sempre.
 @MainActor
 public final class DictationSession {
     public private(set) var state: DictationState = .idle
@@ -54,12 +63,14 @@ public final class DictationSession {
         prompt = WhisperTranscriber.vocabularyPrompt(settings.vocabulary)
     }
 
-    /// Começa a ouvir. Se já houver um ditado (ouvindo ou finalizando), ignora.
-    public func start(onEvent: @escaping (DictationEvent) -> Void) throws {
+    /// Começa a ouvir. `mode` (o do atalho) tem prioridade sobre `settings.mode`.
+    /// Se já houver um ditado (ouvindo ou finalizando), ignora.
+    public func start(mode: DictationMode? = nil, onEvent: @escaping (DictationEvent) -> Void) throws {
         guard state == .idle else { return }
         detector.reset()
         let (stream, continuation) = AsyncStream.makeStream(of: AudioInput.self)
-        let u = Utterance(onEvent: onEvent, segmenter: Segmenter(config: SegmenterConfig(settings: settings)),
+        let config = SegmenterConfig(settings: settings, mode: mode)
+        let u = Utterance(onEvent: onEvent, segmenter: Segmenter(config: config),
                           continuation: continuation)
         do {
             try source.start(
@@ -252,7 +263,7 @@ public final class DictationSession {
         guard current === u else { return }
         // Só vale se não foi abortada e o mesmo segmento continua aberto.
         if state == .listening, !signal.isAborted, let text, u.segmenter.openSegmentStart == start {
-            u.onEvent(.partial(Self.join(u.closedTexts.compactMap { $0 } + [text])))
+            u.onEvent(.partial(Self.dictationText(u.closedTexts.compactMap { $0 } + [text])))
         }
         pump(u)
     }
@@ -261,19 +272,21 @@ public final class DictationSession {
         guard current === u, state == .finishing, u.audioDrained, !u.busy, u.queue.isEmpty else { return }
         current = nil
         state = .idle
-        u.onEvent(.final(Self.join(u.closedTexts.compactMap { $0 })))
+        u.onEvent(.final(Self.dictationText(u.closedTexts.compactMap { $0 })))
     }
 
     // MARK: - Apoio
 
-    private static func join(_ texts: [String]) -> String {
-        texts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Junta os trechos com espaço simples; "Obrigado." sozinho no ditado inteiro vira "".
+    private static func dictationText(_ texts: [String]) -> String {
+        let joined = texts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+        return HallucinationFilter.dropLoneFiller(joined)
     }
 
     private nonisolated static func describe(_ error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        error.localizedDescription
     }
 }
 

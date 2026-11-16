@@ -3,13 +3,23 @@ public struct SegmenterConfig {
     public var frameSeconds = 0.032
     public var speechThreshold: Float = 0.5
     public var pauseToClose = 0.5
-    public var silenceToStop: Double
-    public var silenceBeforeSpeech: Double
+    /// Silêncio depois de falar que encerra a fala; nil = nunca encerra no silêncio.
+    public var silenceToStop: Double?
+    /// Silêncio sem nada dito que encerra; nil = nunca encerra no silêncio.
+    public var silenceBeforeSpeech: Double?
     public var maxSegment = 25.0
 
-    public init(settings: FalaiSettings) {
-        silenceToStop = settings.silenceToStop
-        silenceBeforeSpeech = settings.silenceBeforeSpeech
+    /// `mode` (o do atalho) tem prioridade sobre `settings.mode`. Em `.holdToTalk` só
+    /// soltar a tecla encerra: os limites de silêncio ficam nil.
+    public init(settings: FalaiSettings, mode: DictationMode? = nil) {
+        switch mode ?? settings.mode {
+        case .toggleUntilSilence:
+            silenceToStop = settings.silenceToStop
+            silenceBeforeSpeech = settings.silenceBeforeSpeech
+        case .holdToTalk:
+            silenceToStop = nil
+            silenceBeforeSpeech = nil
+        }
     }
 }
 
@@ -58,8 +68,11 @@ public struct Segmenter {
         return events
     }
 
+    /// Quadros para `seconds`; valores não finitos (ou enormes) viram "nunca".
     private func frames(_ seconds: Double) -> Int {
-        Int((seconds / config.frameSeconds - 1e-9).rounded(.up))
+        let n = (seconds / config.frameSeconds - 1e-9).rounded(.up)
+        guard n.isFinite, n < Double(Int.max / 2) else { return Int.max }
+        return Int(n)
     }
 
     private mutating func step(isSpeech: Bool, into events: inout [SegmenterEvent]) {
@@ -84,7 +97,7 @@ public struct Segmenter {
         }
         let limit = heardSpeech ? config.silenceToStop : config.silenceBeforeSpeech
         let elapsed = heardSpeech ? silenceRun : frameCount
-        if elapsed >= frames(limit) {
+        if let limit, elapsed >= frames(limit) {
             closeSegment(into: &events)
             ended = true
             events.append(.utteranceEnded(heardSpeech: heardSpeech))

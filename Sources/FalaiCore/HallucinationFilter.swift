@@ -16,14 +16,27 @@ public enum HallucinationFilter {
     /// Marcações entre parênteses que o Whisper usa para som, não fala.
     private static let soundTags: Set<String> = ["risos", "risada", "musica", "aplausos", "silencio", "ruido", "tosse", "suspiro"]
 
+    /// Um trecho e também o ditado inteiro (`cleanSegment` + `dropLoneFiller`).
     public static func clean(_ text: String) -> String {
-        let withoutTags = removeTags(text)
-        let sentences = collapseRepeats(splitSentences(withoutTags))
+        dropLoneFiller(cleanSegment(text))
+    }
+
+    /// Por trecho: tira marcações, créditos de legenda e frases repetidas em laço.
+    /// "Obrigado." sozinho fica: só o texto do ditado inteiro decide (`dropLoneFiller`).
+    public static func cleanSegment(_ text: String) -> String {
+        collapseRepeats(splitSentences(removeTags(text)))
             .filter { !isCredit($0) }
+            .joined(separator: " ")
+    }
+
+    /// No ditado inteiro: se só sobrou frase solta típica ("Obrigado.", "Tchau."), vira "".
+    /// "Pode mandar. Obrigado." fica como está.
+    public static func dropLoneFiller(_ text: String) -> String {
+        let sentences = splitSentences(text)
         if sentences.allSatisfy({ aloneOnly.contains(normalize($0)) || normalize($0).isEmpty }) {
             return ""
         }
-        return sentences.joined(separator: " ")
+        return text
     }
 
     /// Tira "[...]" e "(risos)"-like; colapsa espaços.

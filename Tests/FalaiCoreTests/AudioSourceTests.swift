@@ -55,6 +55,18 @@ struct FileAudioSourceTests {
     }
 }
 
+struct ConversionFailureCounterTests {
+    @Test func reportsOnceAfterFiveConsecutiveFailures() {
+        var counter = ConversionFailureCounter(limit: 5)
+        for _ in 0..<4 { #expect(counter.record(failed: true) == false) }
+        #expect(counter.record(failed: false) == false) // um sucesso zera
+        for _ in 0..<4 { #expect(counter.record(failed: true) == false) }
+        #expect(counter.record(failed: true) == true)
+        #expect(counter.record(failed: true) == false) // avisa uma vez só
+        #expect(counter.hasFailed)
+    }
+}
+
 private final class Collected: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [Float] = []

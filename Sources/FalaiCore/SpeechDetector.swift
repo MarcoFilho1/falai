@@ -55,6 +55,12 @@ public final class SileroDetector: SpeechDetector {
     }
 }
 
-public enum SpeechDetectorError: Error {
+public enum SpeechDetectorError: LocalizedError {
     case detectionFailed
+
+    public var errorDescription: String? {
+        switch self {
+        case .detectionFailed: "O detector de voz falhou."
+        }
+    }
 }

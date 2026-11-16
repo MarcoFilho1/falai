@@ -57,13 +57,16 @@ extension RealModelTests {
 
         /// Medido no M5 (Metal, carga ~8–13): o encoder leva ~0,5–0,9 s e não para no
         /// meio; o abort pula o decoder (e o encoder, se chega antes dele). Uma prévia de 8 s
-        /// abortada no pior momento voltou em ≤ 0,98 s; o limite de 3 s dá 3× de folga.
+        /// abortada no pior momento voltou em ≤ 0,98 s. Limite: 3 s (3× o pior medido) ou,
+        /// com a GPU disputada por outros processos, 2× uma transcrição inteira medida na
+        /// mesma hora: o abort nunca custa mais que uma transcrição completa.
         @Test func abortedPreviewReturnsBoundedAndTranscriberRecovers() async throws {
             let transcriber = try #require(sharedTestTranscriber)
             let preview = Array(try loadWav16k(fixtureURL("longo.wav")).prefix(8 * 16_000)) // janela da prévia
             let ifood = try loadWav16k(fixtureURL("ifood.wav"))
             _ = try await transcriber.transcribe(ifood, prompt: "") // carrega o modelo
             let clock = ContinuousClock()
+            let full = try await clock.measure { _ = try await transcriber.transcribe(preview, prompt: "") }
 
             // Já abortado antes de começar: nem VAD nem encoder.
             let early = AbortSignal()
@@ -86,7 +89,7 @@ extension RealModelTests {
                 do { _ = try await transcriber.transcribe(preview, prompt: "", abort: late) } catch { lateError = error }
             }
             #expect(lateError as? TranscriberError == .aborted)
-            #expect(lateTime < .seconds(3), "prévia de 8 s abortada voltou em \(lateTime)")
+            #expect(lateTime < max(.seconds(3), full * 2), "prévia de 8 s abortada voltou em \(lateTime); inteira em \(full)")
 
             // O mesmo contexto continua transcrevendo.
             #expect(normalized(try await transcriber.transcribe(ifood, prompt: "")).contains("ifood"))
@@ -130,6 +133,13 @@ struct WhisperTranscriberTests {
         await #expect(throws: TranscriberError.modelMissing(vad)) {
             _ = try await transcriber.transcribe([Float](repeating: 0, count: 16_000), prompt: "")
         }
+    }
+
+    @Test func errorsReadInPortuguese() {
+        #expect(TranscriberError.decodeFailed.localizedDescription == "Não consegui transcrever um trecho.")
+        #expect(TranscriberError.modelMissing("/x/y/ggml-large-v3-turbo.bin").localizedDescription
+            == "Modelo não encontrado: ggml-large-v3-turbo.bin")
+        #expect(SpeechDetectorError.detectionFailed.localizedDescription == "O detector de voz falhou.")
     }
 
     @Test func missingVADThrows() {

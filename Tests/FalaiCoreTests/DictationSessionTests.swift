@@ -279,7 +279,57 @@ struct DictationSessionTests {
         let failed = try #require(log.index(where: isFailed))
         let final = try #require(log.index(where: isFinal))
         #expect(failed < final)
+        #expect(log.failures == ["Não consegui transcrever um trecho."])
         #expect(log.finals == ["trecho 2"])
+    }
+
+    @Test func holdToTalkIgnoresSilenceUntilStop() async throws {
+        // Fala, 10 s de silêncio (passa dos 1,5 s e dos 6 s), fala de novo: só o stop() encerra.
+        let transcriber = RecordingTranscriber()
+        let script: [(speech: Bool, seconds: Double)] = [(false, 7), (true, 1), (false, 10), (true, 1), (false, 3)]
+        var settings = FalaiSettings()
+        settings.mode = .holdToTalk
+        let source = QuickSource(seconds: 22)
+        let session = DictationSession(source: source, detector: ScriptedDetector(script), transcriber: transcriber,
+                                       settings: settings, previewInterval: noPreview)
+        let log = EventLog()
+        try session.start(onEvent: log.record)
+        #expect(await waitUntil { await transcriber.closedCalls.count == 2 })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(session.state == .listening)
+        #expect(log.finals.isEmpty)
+        session.stop()
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(log.finals == ["trecho 1 trecho 2"])
+    }
+
+    @Test func startModeOverridesSettings() async throws {
+        // Ajustes dizem "parar no silêncio", mas o atalho pediu segurar: 7 s de silêncio não encerram.
+        let session = makeSession(QuickSource(seconds: 7), ScriptedDetector([]), RecordingTranscriber())
+        let log = EventLog()
+        try session.start(mode: .holdToTalk, onEvent: log.record)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(session.state == .listening)
+        #expect(log.finals.isEmpty)
+        session.stop()
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(log.finals == [""])
+    }
+
+    @Test func fillerKeptAfterRealSpeechButDroppedAlone() async throws {
+        let script: [(speech: Bool, seconds: Double)] = [(true, 2), (false, 0.6), (true, 1), (false, 1.6)]
+        let session = makeSession(QuickSource(seconds: 5.2), ScriptedDetector(script),
+                                  ScriptedTranscriber(["Pode mandar.", "Obrigado."]))
+        let log = EventLog()
+        try session.start(onEvent: log.record)
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(log.finals == ["Pode mandar. Obrigado."])
+
+        let alone = makeSession(QuickSource(seconds: 3), ScriptedDetector([(true, 1)]), ScriptedTranscriber(["Obrigado."]))
+        let log2 = EventLog()
+        try alone.start(onEvent: log2.record)
+        #expect(await waitUntil { !log2.finals.isEmpty })
+        #expect(log2.finals == [""])
     }
 
     @Test func detectorResetAtEachUtterance() async throws {

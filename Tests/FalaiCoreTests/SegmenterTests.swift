@@ -69,3 +69,38 @@ private let frameSamples = 512
     let late = run([frames(1, 1), frames(3.1, 0)], config: config)
     #expect(late.last == .utteranceEnded(heardSpeech: true))
 }
+
+@Test func holdToTalkNeverEndsOnSilence() {
+    var settings = FalaiSettings()
+    settings.mode = .holdToTalk
+    let config = SegmenterConfig(settings: settings)
+    #expect(config.silenceToStop == nil)
+    #expect(config.silenceBeforeSpeech == nil)
+    // 10 s de silêncio antes e depois da fala: nunca termina sozinho.
+    var s = Segmenter(config: config)
+    var events = s.feed(probabilities: frames(10, 0))
+    events += s.feed(probabilities: frames(2, 1) + frames(0.6, 0) + frames(2, 1) + frames(10, 0))
+    #expect(!events.contains { if case .utteranceEnded = $0 { true } else { false } })
+    #expect(closed(events).count == 2) // pausas ainda fecham segmentos
+    let end = s.finish()
+    #expect(end.last == .utteranceEnded(heardSpeech: true))
+}
+
+@Test func modeOverrideWinsOverSettings() {
+    let hold = SegmenterConfig(settings: FalaiSettings(), mode: .holdToTalk)
+    #expect(hold.silenceToStop == nil)
+    var settings = FalaiSettings()
+    settings.mode = .holdToTalk
+    let toggle = SegmenterConfig(settings: settings, mode: .toggleUntilSilence)
+    #expect(toggle.silenceToStop == 1.5)
+    #expect(toggle.silenceBeforeSpeech == 6)
+}
+
+@Test func nonFiniteLimitDoesNotTrap() {
+    var config = SegmenterConfig(settings: FalaiSettings())
+    config.silenceToStop = .infinity
+    config.silenceBeforeSpeech = .nan
+    let events = run([frames(7, 0), frames(1, 1), frames(5, 0)], config: config)
+    #expect(!events.contains { if case .utteranceEnded = $0 { true } else { false } })
+    #expect(closed(events).count == 1)
+}

@@ -108,6 +108,22 @@ actor RecordingTranscriber: Transcribing {
     func unload() {}
 }
 
+/// Segmentos fechados devolvem os textos do roteiro, em ordem; prévias devolvem "".
+actor ScriptedTranscriber: Transcribing {
+    private var texts: [String]
+
+    init(_ texts: [String]) {
+        self.texts = texts
+    }
+
+    func transcribe(_ samples: [Float], prompt: String, abort: AbortSignal?) async throws -> String {
+        if abort != nil { return "" }
+        return texts.isEmpty ? "" : texts.removeFirst()
+    }
+
+    func unload() {}
+}
+
 struct FakeUnplugged: LocalizedError {
     var errorDescription: String? { "microfone desconectado" }
 }

@@ -80,9 +80,16 @@ public final class MicrophoneSource: AudioSource {
         guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw AudioSourceError.noInputDevice }
         guard let converter = Audio16k.converter(from: hardware) else { throw AudioSourceError.conversionFailed }
         let box = ConverterBox(converter)
-        input.installTap(onBus: 0, bufferSize: 4_096, format: hardware) { buffer, _ in
-            guard let samples = try? Audio16k.convert(buffer, with: box.converter, endOfStream: false),
-                  !samples.isEmpty else { return }
+        input.installTap(onBus: 0, bufferSize: 4_096, format: hardware) { [weak self] buffer, _ in
+            guard !box.failures.hasFailed else { return }
+            let samples = try? Audio16k.convert(buffer, with: box.converter, endOfStream: false)
+            if box.failures.record(failed: samples == nil) {
+                // 5 buffers seguidos sem converter: o microfone não está entregando áudio útil.
+                DispatchQueue.main.async { self?.stop() }
+                onError(AudioSourceError.conversionFailed)
+                return
+            }
+            guard let samples, !samples.isEmpty else { return }
             onSamples(samples)
         }
         observer = NotificationCenter.default.addObserver(
@@ -116,9 +123,10 @@ public final class MicrophoneSource: AudioSource {
     }
 }
 
-/// O conversor só é usado pela thread do tap (uma de cada vez).
+/// O conversor e o contador só são usados pela thread do tap (uma de cada vez).
 private final class ConverterBox: @unchecked Sendable {
     let converter: AVAudioConverter
+    var failures = ConversionFailureCounter(limit: 5)
     init(_ converter: AVAudioConverter) { self.converter = converter }
 }
 
@@ -179,5 +187,27 @@ public final class FileAudioSource: AudioSource, @unchecked Sendable {
         }
         guard let converter = Audio16k.converter(from: format) else { throw AudioSourceError.conversionFailed }
         return try Audio16k.convert(buffer, with: converter, endOfStream: true)
+    }
+}
+
+/// Conta falhas seguidas de conversão do microfone; avisa uma vez ao chegar no limite.
+struct ConversionFailureCounter {
+    let limit: Int
+    private var consecutive = 0
+    private(set) var hasFailed = false
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    /// Devolve true só na vez em que deve avisar o erro.
+    mutating func record(failed: Bool) -> Bool {
+        guard !hasFailed else { return false }
+        consecutive = failed ? consecutive + 1 : 0
+        if consecutive >= limit {
+            hasFailed = true
+            return true
+        }
+        return false
     }
 }

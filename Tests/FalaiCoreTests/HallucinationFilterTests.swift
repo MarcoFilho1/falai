@@ -40,3 +40,10 @@ struct HallucinationFilterTests {
         #expect(HallucinationFilter.clean("   ") == "")
     }
 }
+
+@Test func segmentCleanKeepsLoneFillerForTheWholeDictationToDecide() {
+    #expect(HallucinationFilter.cleanSegment("Obrigado.") == "Obrigado.")
+    #expect(HallucinationFilter.cleanSegment("Pode mandar. Legendas pela comunidade Amara.org") == "Pode mandar.")
+    #expect(HallucinationFilter.dropLoneFiller("Pode mandar. Obrigado.") == "Pode mandar. Obrigado.")
+    #expect(HallucinationFilter.dropLoneFiller("Obrigado. Tchau.") == "")
+}

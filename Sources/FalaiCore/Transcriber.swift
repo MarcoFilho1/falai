@@ -1,13 +1,22 @@
 import Foundation
 import whisper
 
-public enum TranscriberError: Error, Equatable {
+public enum TranscriberError: LocalizedError, Equatable {
     case modelMissing(String)
     case modelLoadFailed(String)
     /// `whisper_full` falhou: diferente de "não havia fala" (que devolve "").
     case decodeFailed
     /// A decodificação foi interrompida por um `AbortSignal` (não é falha).
     case aborted
+
+    public var errorDescription: String? {
+        switch self {
+        case .modelMissing(let path): "Modelo não encontrado: \((path as NSString).lastPathComponent)"
+        case .modelLoadFailed(let path): "Não consegui carregar o modelo: \((path as NSString).lastPathComponent)"
+        case .decodeFailed: "Não consegui transcrever um trecho."
+        case .aborted: "Transcrição interrompida."
+        }
+    }
 }
 
 public protocol Transcribing: Actor {
@@ -113,7 +122,8 @@ public actor WhisperTranscriber: Transcribing {
                 text += String(cString: segment)
             }
         }
-        return HallucinationFilter.clean(text)
+        // Por trecho; "Obrigado." sozinho é decidido no texto do ditado inteiro (sessão).
+        return HallucinationFilter.cleanSegment(text)
     }
 
     public func unload() {
