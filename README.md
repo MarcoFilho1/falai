@@ -67,6 +67,8 @@ voltar a ela.
   vale para o Mac inteiro enquanto algum app a mantém: com a entrada de teclado segura do Terminal ligada (menu
   Terminal, "Secure Keyboard Entry"), o Falaí só copia em qualquer app. Desligue essa opção no menu do Terminal
   se quiser que ele cole sozinho.
+- **Espaço automático:** dois ditados seguidos no mesmo app (com menos de 2 min entre eles) ganham um espaço na
+  frente do segundo, sem espaço antes de pontuação; o histórico guarda o texto como foi ditado.
 - **Menu na barra** (ícone de onda): últimas transcrições (clique copia), Ajustes, Permissões e modelo, Sair.
 
 ## Ajustes
