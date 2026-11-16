@@ -87,7 +87,8 @@ struct WhisperTranscriberTests {
 
     @Test func missingModelThrows() async {
         let path = "/nao/existe/ggml-large-v3-turbo.bin"
-        let transcriber = WhisperTranscriber(modelURL: URL(fileURLWithPath: path))
+        let transcriber = WhisperTranscriber(modelURL: URL(fileURLWithPath: path),
+                                             vadModelURL: URL(fileURLWithPath: "/nao/existe/ggml-silero-v5.1.2.bin"))
         await #expect(throws: TranscriberError.modelMissing(path)) {
             _ = try await transcriber.transcribe([Float](repeating: 0, count: 16_000), prompt: "")
         }

@@ -1,0 +1,296 @@
+import Foundation
+
+public enum DictationEvent: Equatable {
+    case listening
+    /// RMS do bloco (0…1), no máximo 20 por segundo de áudio.
+    case level(Float)
+    /// Segmentos fechados + prévia do segmento aberto.
+    case partial(String)
+    /// Uma vez por ditado (vazio se nada foi dito).
+    case final(String)
+    case failed(String)
+}
+
+public enum DictationState: Equatable {
+    case idle, listening, finishing
+}
+
+/// Um ditado: áudio → detector → segmentador → transcritor, emitindo eventos.
+///
+/// - Todo o áudio desde o início fica num buffer; cada segmento fechado é transcrito
+///   uma vez só (fila serial) e o texto fica fixo.
+/// - A cada `previewInterval`, se o transcritor estiver livre e houver um segmento
+///   aberto com ≥ 0,5 s, transcreve esse trecho como prévia. Com o transcritor ocupado
+///   a rodada é pulada: prévia nunca passa na frente de um segmento fechado.
+/// - Fim da fala, `stop()` ou erro da fonte → `.finishing`; o áudio já recebido é
+///   processado, os segmentos pendentes terminam e sai um único `.final`.
+///
+/// O áudio chega numa thread qualquer e entra num `AsyncStream` (ordem garantida); o
+/// resto roda no main actor. O detector (Silero em quadros de 512 amostras) é barato.
+@MainActor
+public final class DictationSession {
+    public private(set) var state: DictationState = .idle
+
+    private static let minPreviewSamples = 8_000 // 0,5 s
+    private static let levelEverySamples = 800   // 0,05 s → ≤ 20 por segundo
+
+    private let source: AudioSource
+    private let detector: SpeechDetector
+    private let transcriber: any Transcribing
+    private let settings: FalaiSettings
+    private let previewInterval: Duration
+    private let prompt: String
+    private var current: Utterance?
+
+    public init(source: AudioSource, detector: SpeechDetector, transcriber: any Transcribing,
+                settings: FalaiSettings, previewInterval: Duration = .seconds(1)) {
+        self.source = source
+        self.detector = detector
+        self.transcriber = transcriber
+        self.settings = settings
+        self.previewInterval = previewInterval
+        prompt = WhisperTranscriber.vocabularyPrompt(settings.vocabulary)
+    }
+
+    /// Começa a ouvir. Se já houver um ditado (ouvindo ou finalizando), ignora.
+    public func start(onEvent: @escaping (DictationEvent) -> Void) throws {
+        guard state == .idle else { return }
+        detector.reset()
+        let (stream, continuation) = AsyncStream.makeStream(of: AudioInput.self)
+        let u = Utterance(onEvent: onEvent, segmenter: Segmenter(config: SegmenterConfig(settings: settings)),
+                          continuation: continuation)
+        do {
+            try source.start(
+                onSamples: { continuation.yield(.samples($0)) },
+                onError: { continuation.yield(.failure(Self.describe($0))) }
+            )
+        } catch {
+            continuation.finish()
+            throw error
+        }
+        current = u
+        state = .listening
+        onEvent(.listening)
+        u.consumer = Task { [weak self] in
+            for await input in stream {
+                self?.handle(input, in: u)
+            }
+            self?.audioDidEnd(u)
+        }
+        let interval = previewInterval
+        u.previewLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self else { return }
+                self.preview(u)
+            }
+        }
+    }
+
+    /// Termina o ditado: o que já foi falado ainda vira `.final`.
+    public func stop() {
+        guard state == .listening, let u = current else { return }
+        beginFinishing(u)
+    }
+
+    /// Para o áudio e descarta tudo, sem `.final`.
+    public func cancel() {
+        guard let u = current else { return }
+        current = nil
+        state = .idle
+        endAudio(u)
+        u.consumer?.cancel()
+    }
+
+    // MARK: - Áudio
+
+    private func handle(_ input: AudioInput, in u: Utterance) {
+        guard current === u else { return }
+        switch input {
+        case .failure(let reason):
+            u.onEvent(.failed(reason))
+            beginFinishing(u)
+        case .samples(let block):
+            u.audio += block
+            if state == .listening { emitLevel(block, u) }
+            guard !u.segmenterEnded else { return }
+            do {
+                let probabilities = try detector.probabilities(block)
+                for event in u.segmenter.feed(probabilities: probabilities) { apply(event, u) }
+            } catch {
+                u.onEvent(.failed(Self.describe(error)))
+                beginFinishing(u)
+            }
+        }
+    }
+
+    private func emitLevel(_ block: [Float], _ u: Utterance) {
+        u.samplesSinceLevel += block.count
+        guard u.samplesSinceLevel >= Self.levelEverySamples, !block.isEmpty else { return }
+        u.samplesSinceLevel = 0
+        let rms = (block.reduce(0) { $0 + $1 * $1 } / Float(block.count)).squareRoot()
+        u.onEvent(.level(min(max(rms, 0), 1)))
+    }
+
+    private func apply(_ event: SegmenterEvent, _ u: Utterance) {
+        switch event {
+        case .speechStarted:
+            break
+        case .segmentClosed(let start, let end):
+            let index = u.closedTexts.count
+            let lo = min(max(start, 0), u.audio.count)
+            let hi = min(max(end, lo), u.audio.count)
+            if hi > lo {
+                u.closedTexts.append(nil)
+                u.queue.append(Job(index: index, samples: Array(u.audio[lo..<hi])))
+                pump(u)
+            } else {
+                u.closedTexts.append("")
+            }
+        case .utteranceEnded:
+            u.segmenterEnded = true
+            beginFinishing(u)
+        }
+    }
+
+    /// Para a fonte e fecha o fluxo; o consumidor ainda processa o que já chegou.
+    private func beginFinishing(_ u: Utterance) {
+        if state == .listening { state = .finishing }
+        endAudio(u)
+    }
+
+    private func endAudio(_ u: Utterance) {
+        guard !u.audioStopped else { return }
+        u.audioStopped = true
+        source.stop()
+        u.continuation.finish()
+        u.previewLoop?.cancel()
+    }
+
+    /// Todo o áudio recebido foi processado: fecha o segmento aberto e finaliza.
+    private func audioDidEnd(_ u: Utterance) {
+        guard current === u else { return }
+        if !u.segmenterEnded {
+            for event in u.segmenter.finish() { apply(event, u) }
+        }
+        u.audioDrained = true
+        beginFinishing(u)
+        finishIfDone(u)
+    }
+
+    // MARK: - Transcrição
+
+    /// Fila serial: um pedido por vez ao transcritor; segmentos fechados primeiro.
+    private func pump(_ u: Utterance) {
+        guard current === u, !u.busy else { return }
+        guard !u.queue.isEmpty else {
+            finishIfDone(u)
+            return
+        }
+        let job = u.queue.removeFirst()
+        u.busy = true
+        let transcriber = transcriber
+        let prompt = prompt
+        Task { [weak self] in
+            let result: Result<String, Error>
+            do {
+                result = .success(try await transcriber.transcribe(job.samples, prompt: prompt))
+            } catch {
+                result = .failure(error)
+            }
+            self?.closedSegmentDone(job.index, result, u)
+        }
+    }
+
+    private func closedSegmentDone(_ index: Int, _ result: Result<String, Error>, _ u: Utterance) {
+        u.busy = false
+        guard current === u else { return }
+        switch result {
+        case .success(let text):
+            u.closedTexts[index] = text
+        case .failure(let error):
+            u.closedTexts[index] = ""
+            u.onEvent(.failed(Self.describe(error)))
+        }
+        pump(u)
+    }
+
+    private func preview(_ u: Utterance) {
+        guard current === u, state == .listening, !u.busy, u.queue.isEmpty,
+              let start = u.segmenter.openSegmentStart, start < u.audio.count,
+              u.audio.count - start >= Self.minPreviewSamples else { return }
+        u.busy = true
+        let samples = Array(u.audio[start...])
+        let transcriber = transcriber
+        let prompt = prompt
+        Task { [weak self] in
+            let text = try? await transcriber.transcribe(samples, prompt: prompt)
+            self?.previewDone(text, start: start, u)
+        }
+    }
+
+    private func previewDone(_ text: String?, start: Int, _ u: Utterance) {
+        u.busy = false
+        guard current === u else { return }
+        // Só vale se o mesmo segmento continua aberto (senão o texto já é de um fechado).
+        if state == .listening, let text, u.segmenter.openSegmentStart == start {
+            u.onEvent(.partial(Self.join(u.closedTexts.compactMap { $0 } + [text])))
+        }
+        pump(u)
+    }
+
+    private func finishIfDone(_ u: Utterance) {
+        guard current === u, state == .finishing, u.audioDrained, !u.busy, u.queue.isEmpty else { return }
+        current = nil
+        state = .idle
+        u.onEvent(.final(Self.join(u.closedTexts.compactMap { $0 })))
+    }
+
+    // MARK: - Apoio
+
+    private static func join(_ texts: [String]) -> String {
+        texts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    private nonisolated static func describe(_ error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+    }
+}
+
+private enum AudioInput: Sendable {
+    case samples([Float])
+    case failure(String)
+}
+
+private struct Job {
+    let index: Int
+    let samples: [Float]
+}
+
+/// Estado de um ditado; só tocado no main actor.
+@MainActor
+private final class Utterance {
+    let onEvent: (DictationEvent) -> Void
+    var segmenter: Segmenter
+    let continuation: AsyncStream<AudioInput>.Continuation
+    var consumer: Task<Void, Never>?
+    var previewLoop: Task<Void, Never>?
+
+    var audio: [Float] = []
+    var samplesSinceLevel = Int.max / 2 // o primeiro bloco já mostra o nível
+    var closedTexts: [String?] = []
+    var queue: [Job] = []
+    var busy = false
+    var segmenterEnded = false
+    var audioStopped = false
+    var audioDrained = false
+
+    init(onEvent: @escaping (DictationEvent) -> Void, segmenter: Segmenter,
+         continuation: AsyncStream<AudioInput>.Continuation) {
+        self.onEvent = onEvent
+        self.segmenter = segmenter
+        self.continuation = continuation
+    }
+}

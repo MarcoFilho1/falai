@@ -4,6 +4,8 @@ import whisper
 public enum TranscriberError: Error, Equatable {
     case modelMissing(String)
     case modelLoadFailed(String)
+    /// `whisper_full` falhou: diferente de "não havia fala" (que devolve "").
+    case decodeFailed
 }
 
 public protocol Transcribing: Actor {
@@ -14,14 +16,15 @@ public protocol Transcribing: Actor {
 /// Whisper local. Carrega o modelo na primeira chamada; o actor garante que
 /// `whisper_full` nunca roda duas vezes ao mesmo tempo no mesmo contexto.
 ///
-/// Com `vadModelURL`, o próprio whisper.cpp passa o Silero antes de decodificar e
-/// só transcreve trechos com fala: silêncio e ruído não viram "Thank you." / "Piano.".
+/// O próprio whisper.cpp passa o Silero (`vadModelURL`) antes de decodificar e só
+/// transcreve trechos com fala: silêncio e ruído não viram "Thank you." / "Piano.".
+/// Por isso o VAD é obrigatório (sem valor padrão, sem opcional).
 public actor WhisperTranscriber: Transcribing {
     private let modelURL: URL
-    private let vadModelURL: URL?
+    private let vadModelURL: URL
     private var ctx: OpaquePointer?
 
-    public init(modelURL: URL, vadModelURL: URL? = nil) {
+    public init(modelURL: URL, vadModelURL: URL) {
         self.modelURL = modelURL
         self.vadModelURL = vadModelURL
     }
@@ -49,23 +52,20 @@ public actor WhisperTranscriber: Transcribing {
         params.print_realtime = false
         params.print_timestamps = false
         params.print_special = false
-        let vadPath = vadModelURL?.path ?? ""
         let status: Int32 = "pt".withCString { language in
             prompt.withCString { promptPtr in
-                vadPath.withCString { vadPtr in
+                vadModelURL.path.withCString { vadPtr in
                     params.language = language
                     params.initial_prompt = prompt.isEmpty ? nil : promptPtr
-                    if !vadPath.isEmpty {
-                        params.vad = true
-                        params.vad_model_path = vadPtr
-                    }
+                    params.vad = true
+                    params.vad_model_path = vadPtr
                     return samples.withUnsafeBufferPointer {
                         whisper_full(ctx, params, $0.baseAddress, Int32($0.count))
                     }
                 }
             }
         }
-        guard status == 0 else { return "" }
+        guard status == 0 else { throw TranscriberError.decodeFailed }
         var text = ""
         for i in 0..<whisper_full_n_segments(ctx) {
             if let segment = whisper_full_get_segment_text(ctx, i) {
@@ -83,7 +83,7 @@ public actor WhisperTranscriber: Transcribing {
     private func loadIfNeeded() throws -> OpaquePointer {
         if let ctx { return ctx }
         WhisperLog.silence()
-        for url in [modelURL, vadModelURL].compactMap({ $0 }) where !FileManager.default.fileExists(atPath: url.path) {
+        for url in [modelURL, vadModelURL] where !FileManager.default.fileExists(atPath: url.path) {
             throw TranscriberError.modelMissing(url.path)
         }
         var params = whisper_context_default_params()

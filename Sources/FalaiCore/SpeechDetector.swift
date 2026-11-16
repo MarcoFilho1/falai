@@ -4,6 +4,8 @@ import whisper
 /// Probabilidade de fala por quadro de 512 amostras (16 kHz, 0,032 s).
 public protocol SpeechDetector {
     func probabilities(_ samples: [Float]) throws -> [Float]
+    /// Começa uma fala nova (a sessão chama no início de cada ditado).
+    func reset()
 }
 
 /// Silero (via whisper.cpp) em fluxo: o estado da rede segue de uma chamada para a
@@ -39,8 +41,8 @@ public final class SileroDetector: SpeechDetector {
         let ok = pending.withUnsafeBufferPointer {
             whisper_vad_detect_speech_no_reset(ctx, $0.baseAddress, Int32(usable))
         }
+        guard ok else { throw SpeechDetectorError.detectionFailed } // amostras ficam para a próxima
         pending.removeFirst(usable)
-        guard ok else { throw SpeechDetectorError.detectionFailed }
         let n = Int(whisper_vad_n_probs(ctx))
         guard n > 0, let probs = whisper_vad_probs(ctx) else { return [] }
         return Array(UnsafeBufferPointer(start: probs, count: n))
