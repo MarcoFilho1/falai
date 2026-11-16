@@ -44,6 +44,8 @@ public final class DictationSession {
     private static let minPreviewSamples = 8_000 // 0,5 s
     private static let maxPreviewSamples = 128_000 // 8 s
     private static let levelEverySamples = 800   // 0,05 s → ≤ 20 por segundo
+    /// Silêncio no fim do segmento a partir do qual não vale mais prévia.
+    private static let previewSilenceCutoff = 0.3
 
     private let source: AudioSource
     private let detector: SpeechDetector
@@ -240,11 +242,17 @@ public final class DictationSession {
         pump(u)
     }
 
+    /// Prévia só quando há fala nova: no silêncio do fim (≥ 0,3 s) ou sem fala depois da
+    /// última prévia o texto não mudaria, e uma prévia em andamento quando o segmento
+    /// fecha atrasa o texto final (no Metal o encoder não para no meio).
     private func preview(_ u: Utterance) {
         guard current === u, state == .listening, !u.busy, u.queue.isEmpty,
               let start = u.segmenter.openSegmentStart, start < u.audio.count,
-              u.audio.count - start >= Self.minPreviewSamples else { return }
+              u.audio.count - start >= Self.minPreviewSamples,
+              u.segmenter.trailingSilenceSeconds < Self.previewSilenceCutoff,
+              u.segmenter.lastSpeechEnd > u.previewCoveredUpTo else { return }
         u.busy = true
+        u.previewCoveredUpTo = u.audio.count
         let signal = AbortSignal()
         u.previewAbort = signal
         let samples = Array(u.audio[max(start, u.audio.count - Self.maxPreviewSamples)...])
@@ -316,6 +324,8 @@ private final class Utterance {
     var busy = false
     /// Sinal da prévia em andamento (nil se não há prévia rodando).
     var previewAbort: AbortSignal?
+    /// Até que amostra a última prévia ouviu (fala depois disso = vale outra prévia).
+    var previewCoveredUpTo = 0
     var segmenterEnded = false
     var detectorFailed = false
     var audioStopped = false

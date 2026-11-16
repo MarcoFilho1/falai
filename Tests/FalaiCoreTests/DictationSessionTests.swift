@@ -258,6 +258,38 @@ struct DictationSessionTests {
         #expect(await transcriber.maxConcurrent == 1)
     }
 
+    @Test func stopOnStalledSourceStillTranscribesWhatWasSaid() async throws {
+        // O microfone manda 1 s de fala e para sem avisar erro (o vigia do app percebe e
+        // chama stop()): o que foi dito ainda sai no final.
+        let transcriber = RecordingTranscriber()
+        let session = makeSession(QuickSource(seconds: 1.0), ScriptedDetector([(true, 1.0)]), transcriber)
+        let log = EventLog()
+        try session.start(mode: .holdToTalk, onEvent: log.record)
+        try await Task.sleep(for: .milliseconds(300)) // a fonte já parou de mandar áudio
+        session.stop()
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(log.finals == ["trecho 1"])
+    }
+
+    @Test func noPreviewDuringTrailingSilence() async throws {
+        // Fala até 1,5 s (último quadro de fala termina na amostra 47·512 = 24 064), depois
+        // silêncio. Uma prévia no silêncio do fim não muda o texto e só atrasa o segmento
+        // final (o encoder não para no meio). A regra: prévia só até `previewSilenceCutoff`
+        // (0,3 s = 4 800 amostras) de silêncio no fim do segmento, mais um bloco de folga
+        // (0,1 s = 1 600) — o detector decide por bloco.
+        let transcriber = RecordingTranscriber()
+        let script: [(speech: Bool, seconds: Double)] = [(true, 1.5), (false, 1.6)]
+        let session = makeSession(PacedSource(seconds: 3.1, interval: 0.05), ScriptedDetector(script), transcriber,
+                                  preview: .milliseconds(10))
+        let log = EventLog()
+        try session.start(onEvent: log.record)
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(log.finals == ["trecho 1"])
+        let previews = await transcriber.previewCalls
+        #expect(!previews.isEmpty) // houve prévia durante a fala
+        #expect(previews.allSatisfy { $0 <= 24_064 + 4_800 + 1_600 }, "prévias: \(previews)")
+    }
+
     @Test func previewUsesLastEightSeconds() async throws {
         let transcriber = RecordingTranscriber()
         let session = makeSession(PacedSource(seconds: 12, interval: 0.005), ScriptedDetector([(true, 12)]), transcriber,
