@@ -34,7 +34,7 @@ no histórico**: o texto vai só para o cliente.
 |---|---|
 | `{"type":"start"}` | Começa a ouvir no modo dos Ajustes do Falaí. |
 | `{"type":"start","mode":"toggleUntilSilence"}` | Começa a ouvir e para sozinho no silêncio (1,5 s depois de falar; 6 s se nada for dito; valores dos Ajustes). |
-| `{"type":"start","mode":"holdToTalk"}` | Começa a ouvir e só para com `stop` (o silêncio não encerra). |
+| `{"type":"start","mode":"holdToTalk"}` | Começa a ouvir e só para com `stop` (o silêncio não encerra). Teto de 5 min: passado isso, para sozinho e manda o `final`. |
 | `{"type":"stop"}` | Para de ouvir; o que já foi dito ainda vira `final`. |
 | `{"type":"cancel"}` | Para e descarta tudo; **não** vem `final`. |
 

@@ -12,4 +12,6 @@ public enum Paths {
     public static var models: URL { support.appendingPathComponent("models", isDirectory: true) }
     public static var socket: URL { support.appendingPathComponent("falai.sock") }
     public static var history: URL { support.appendingPathComponent("history.json") }
+    /// Existe enquanto há ditado ou cliente do socket (`BusyFlag`; lido pelo `atualizar.sh`).
+    public static var busyFlag: URL { support.appendingPathComponent("ocupado") }
 }

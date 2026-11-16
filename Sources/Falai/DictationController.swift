@@ -53,6 +53,9 @@ final class DictationController {
     var onListeningChanged: ((Bool) -> Void)?
     /// O histórico ganhou um item (para o menu).
     var onHistoryChanged: (() -> Void)?
+    /// `isBusy` mudou (arquivo `ocupado` que o `atualizar.sh` lê). Só avisa mudanças.
+    var onBusyChanged: ((Bool) -> Void)?
+    private var reportedBusy = false
 
     private var session: DictationSession?
     private var sessionMode: DictationMode = .toggleUntilSilence
@@ -105,6 +108,14 @@ final class DictationController {
     /// Ditado do atalho ou sessão de cliente: o modelo não descarrega e os ajustes esperam.
     var isBusy: Bool { isDictating || isClientBusy() }
 
+    /// Chamado em toda mudança de estado (começo, fim, colagem, cliente): avisa se `isBusy` virou.
+    private func reportBusy() {
+        let busy = isBusy
+        guard busy != reportedBusy else { return }
+        reportedBusy = busy
+        onBusyChanged?(busy)
+    }
+
     // MARK: - Ajustes ao vivo
 
     /// Roda já se não houver ditado; senão, assim que ele acabar. Ajustes nunca mudam
@@ -115,6 +126,7 @@ final class DictationController {
     }
 
     private func runIdleWorkIfIdle() {
+        reportBusy()
         guard !isBusy, !idleWork.isEmpty else { return }
         let pending = idleWork
         idleWork.removeAll()
@@ -169,6 +181,7 @@ final class DictationController {
         starting = true
         releasedWhileStarting = false
         sessionMode = mode
+        reportBusy()
     }
 
     func hotKeyReleased() {
@@ -264,6 +277,7 @@ final class DictationController {
     /// roda os ajustes que esperavam.
     func clientSessionChanged(active: Bool) {
         lastUse = Date()
+        reportBusy()
         options.log?(active ? "cliente do serviço começou" : "cliente do serviço terminou")
         if !active { runIdleWorkIfIdle() }
     }
@@ -414,6 +428,7 @@ final class DictationController {
         onHistoryChanged?()
         guard options.insertText else { return }
         inserting += 1
+        reportBusy()
         let pressEnter = sessionPressEnter
         Task {
             let outcome = await inserter.insert(text, pressEnter: pressEnter)

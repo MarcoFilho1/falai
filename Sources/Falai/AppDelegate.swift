@@ -21,20 +21,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Um instalador de modelos para o app todo (Ajustes e primeira execução).
     private var installer: ModelInstaller?
     private var log: ((String) -> Void)?
+    /// Arquivo `ocupado` (só o Falaí que tem o socket escreve; `atualizar.sh` lê).
+    private var busyFlag: BusyFlag?
+    private var terminationSignal: DispatchSourceSignal?
+    private var didShutDown = false
+    private let firstRunPreference = FirstRunPreference()
+    private let loginItem = LoginItem.standard()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated { setUp() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated {
-            server?.stop() // cancela a sessão de um cliente e apaga o socket
-            controller?.shutdown()
+        MainActor.assumeIsolated { shutDown() }
+    }
+
+    /// Saída do app pelo menu (`applicationWillTerminate`) ou SIGTERM do launchd: uma vez só.
+    @MainActor
+    private func shutDown() {
+        guard !didShutDown else { return }
+        didShutDown = true
+        server?.stop() // cancela a sessão de um cliente, solta a trava e apaga o socket
+        controller?.shutdown() // cancela o ditado e descarrega o modelo
+        busyFlag?.set(false)
+    }
+
+    /// `launchctl bootout`/`kickstart -k` param o app com SIGTERM, que não passa pelo
+    /// `applicationWillTerminate`: o sinal roda o mesmo desligamento e sai.
+    @MainActor
+    private func handleTerminationSignal() {
+        signal(SIGTERM, SIG_IGN) // quem trata é a fonte abaixo, no main
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                self?.log?("SIGTERM: desligando")
+                self?.shutDown()
+            }
+            exit(0)
         }
+        source.resume()
+        terminationSignal = source
     }
 
     @MainActor
     private func setUp() {
+        handleTerminationSignal()
         let launch = LaunchOptions(arguments: CommandLine.arguments)
         let settingsStore = SettingsStore()
         let settings = settingsStore.settings
@@ -76,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // QA do serviço: só o socket, com clientes ouvindo o arquivo; sem atalho,
             // sem microfone, sem janelas.
             startServer(controller: controller, log: options.log)
+            startBusyFlag(controller: controller)
             Task { await controller.warmUp() }
             return
         }
@@ -93,12 +125,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         startServer(controller: controller, log: options.log)
+        startBusyFlag(controller: controller)
         Task { await controller.warmUp() }
         if !registerHotKey(settings.hotKey) {
             controller.showProblem("O atalho já é usado por outro app — troque em Ajustes")
         }
         if launch.openSettings { openSettings() }
-        if launch.openFirstRun || FirstRunModel.isNeeded(models: models, model: settings.model) {
+        let permissionsReady = FirstRunModel.permissionsGranted()
+        if permissionsReady { firstRunPreference.postponed = false } // revogou depois: volta a abrir
+        let modelsReady = models.isInstalled(settings.model) && models.isVADInstalled
+        if launch.openFirstRun || FirstRunPolicy.shouldOpen(modelsReady: modelsReady, permissionsReady: permissionsReady,
+                                                            postponed: firstRunPreference.postponed) {
             openFirstRun()
         }
     }
@@ -125,6 +162,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Arquivo `ocupado` para o `atualizar.sh`. Só o Falaí que atende o socket (tem a
+    /// trava) escreve: um segundo Falaí aberto não apaga a marca do primeiro.
+    @MainActor
+    private func startBusyFlag(controller: DictationController) {
+        guard server != nil else { return }
+        let flag = BusyFlag()
+        flag.reset()
+        controller.onBusyChanged = { [weak self, weak flag] busy in
+            flag?.set(busy)
+            self?.log?(busy ? "ocupado" : "livre")
+        }
+        busyFlag = flag
+    }
+
     /// (Re)registra o atalho global. Falha se outro app já usa a combinação.
     @MainActor
     @discardableResult
@@ -146,7 +197,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let settingsStore, let installer else { return }
         if settingsModel == nil {
             let model = SettingsModel(store: settingsStore, installer: installer,
-                                      reusableFolder: FirstRunModel.benchmarkFolder)
+                                      reusableFolder: FirstRunModel.benchmarkFolder,
+                                      loginItem: loginItem, runningBundle: Bundle.main.bundleURL)
             model.onChange = { [weak self] old, new in self?.apply(old: old, new: new) }
             model.onRecordingHotKey = { [weak self] recording in self?.setHotKeySuspended(recording) }
             settingsModel = model
@@ -207,9 +259,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let window = HostedWindow(title: "Bem-vindo ao Falaí") { [weak self] in
             AnyView(FirstRunView(model: model, onClose: { self?.firstRunWindow?.close() }))
         }
+        window.onClose = { [weak self] in self?.firstRunClosed() }
         firstRunModel = model
         firstRunWindow = window
         window.show()
+    }
+
+    /// "Fazer depois", fechar a janela ou "Começar": sem as permissões, não abre mais
+    /// sozinha a cada login (o menu "Permissões e modelo…" continua abrindo).
+    @MainActor
+    private func firstRunClosed() {
+        firstRunPreference.postponed = !FirstRunModel.permissionsGranted()
+    }
+
+    @MainActor
+    @objc private func openFirstRunFromMenu() {
+        openFirstRun()
     }
 
     /// Um download terminou (com ou sem janela aberta): carrega o modelo e avisa.
@@ -237,6 +302,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settingsItem = NSMenuItem(title: "Ajustes…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
+        let setupItem = NSMenuItem(title: "Permissões e modelo…", action: #selector(openFirstRunFromMenu), keyEquivalent: "")
+        setupItem.target = self
+        menu.addItem(setupItem)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Sair do Falaí", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.autoenablesItems = false

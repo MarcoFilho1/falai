@@ -335,6 +335,48 @@ struct DictationSessionTests {
         #expect(log.finals == ["trecho 1 trecho 2"])
     }
 
+    @Test func holdToTalkCapStopsLostKeyUp() async throws {
+        // A tecla "soltou" e o aviso se perdeu: passado o teto, a sessão para sozinha e entrega o final.
+        let source = PacedSource(seconds: 600, interval: 0.02)
+        let session = DictationSession(source: source, detector: ScriptedDetector([(true, 600)]),
+                                       transcriber: RecordingTranscriber(), settings: .defaults,
+                                       previewInterval: noPreview, maxHold: .milliseconds(300))
+        let log = EventLog()
+        try session.start(mode: .holdToTalk, onEvent: log.record)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(session.state == .listening)
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(log.finals == ["trecho 1"])
+        #expect(source.stopCount >= 1)
+        #expect(session.state == .idle)
+    }
+
+    @Test func holdCapDoesNotTouchToggleOrEndedSessions() async throws {
+        // Modo apertar-e-parar: o teto não vale (o silêncio já encerra).
+        let toggle = DictationSession(source: PacedSource(seconds: 600, interval: 0.02), detector: ScriptedDetector([(true, 600)]),
+                                      transcriber: RecordingTranscriber(), settings: .defaults,
+                                      previewInterval: noPreview, maxHold: .milliseconds(100))
+        let log = EventLog()
+        try toggle.start(mode: .toggleUntilSilence, onEvent: log.record)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(toggle.state == .listening)
+        toggle.cancel()
+
+        // Soltou antes do teto: um final só, o teto não dispara depois.
+        let held = DictationSession(source: PacedSource(seconds: 600, interval: 0.02), detector: ScriptedDetector([]),
+                                    transcriber: RecordingTranscriber(), settings: .defaults,
+                                    previewInterval: noPreview, maxHold: .milliseconds(200))
+        let heldLog = EventLog()
+        try held.start(mode: .holdToTalk, onEvent: heldLog.record)
+        held.stop()
+        #expect(await waitUntil { !heldLog.finals.isEmpty })
+        try held.start(mode: .holdToTalk, onEvent: heldLog.record) // segundo ditado na mesma sessão
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(held.state == .listening) // o teto do primeiro não parou o segundo
+        held.cancel()
+        #expect(heldLog.finals == [""])
+    }
+
     @Test func startModeOverridesSettings() async throws {
         // Ajustes dizem "parar no silêncio", mas o atalho pediu segurar: 7 s de silêncio não encerram.
         let session = makeSession(QuickSource(seconds: 7), ScriptedDetector([]), RecordingTranscriber())

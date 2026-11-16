@@ -30,7 +30,7 @@ public enum DictationState: Equatable {
 ///   processado, os segmentos pendentes terminam e sai um único `.final`.
 ///
 /// - O modo vem de `start(mode:)` ou, sem ele, de `settings.mode`. Em `.holdToTalk` o
-///   silêncio nunca encerra: só `stop()` (soltar a tecla).
+///   silêncio nunca encerra: só `stop()` (soltar a tecla) ou o teto `maxHold` (5 min).
 ///
 /// O áudio chega numa thread qualquer e entra num `AsyncStream` (ordem garantida); o
 /// resto roda no main actor. O detector (Silero em quadros de 512 amostras) é barato.
@@ -52,16 +52,21 @@ public final class DictationSession {
     private let transcriber: any Transcribing
     private let settings: FalaiSettings
     private let previewInterval: Duration
+    /// Teto do segurar-para-falar: uma tecla solta que se perdeu não deixa o microfone
+    /// ligado para sempre. Passou disso, `stop()` (o final ainda sai).
+    private let maxHold: Duration
     private let prompt: String
     private var current: Utterance?
 
     public init(source: AudioSource, detector: SpeechDetector, transcriber: any Transcribing,
-                settings: FalaiSettings, previewInterval: Duration = .seconds(1)) {
+                settings: FalaiSettings, previewInterval: Duration = .seconds(1),
+                maxHold: Duration = .seconds(300)) {
         self.source = source
         self.detector = detector
         self.transcriber = transcriber
         self.settings = settings
         self.previewInterval = previewInterval
+        self.maxHold = maxHold
         prompt = WhisperTranscriber.vocabularyPrompt(settings.vocabulary)
     }
 
@@ -98,6 +103,14 @@ public final class DictationSession {
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
                 self.preview(u)
+            }
+        }
+        if (mode ?? settings.mode) == .holdToTalk {
+            let limit = maxHold
+            u.holdCap = Task { [weak self] in
+                try? await Task.sleep(for: limit)
+                guard !Task.isCancelled, let self, self.current === u, self.state == .listening else { return }
+                self.beginFinishing(u)
             }
         }
     }
@@ -184,6 +197,7 @@ public final class DictationSession {
         source.stop()
         u.continuation.finish()
         u.previewLoop?.cancel()
+        u.holdCap?.cancel()
     }
 
     /// Todo o áudio recebido foi processado: fecha o segmento aberto e finaliza.
@@ -316,6 +330,7 @@ private final class Utterance {
     let continuation: AsyncStream<AudioInput>.Continuation
     var consumer: Task<Void, Never>?
     var previewLoop: Task<Void, Never>?
+    var holdCap: Task<Void, Never>?
 
     var audio: [Float] = []
     var samplesSinceLevel = Int.max / 2 // o primeiro bloco já mostra o nível
