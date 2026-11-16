@@ -38,17 +38,20 @@ public struct HotKeySpec: Codable, Equatable {
     /// tomaria uma letra maiúscula de todos os apps.
     public var problem: HotKeyProblem? {
         if carbonModifiers & (Self.command | Self.option | Self.control) == 0 { return .needsModifier }
+        // Só ⌘ (ou ⌘⇧): ⌘W, ⌘Q, ⌘V, ⌘⇧Z… viraria atalho global e sumiria de todos os apps.
+        if carbonModifiers & (Self.option | Self.control) == 0 { return .commandOnly }
         if Self.reservedByPoupAI.contains(self) { return .usedByPoupAI }
         return nil
     }
 }
 
 public enum HotKeyProblem: Equatable {
-    case needsModifier, usedByPoupAI
+    case needsModifier, commandOnly, usedByPoupAI
 
     public var message: String {
         switch self {
         case .needsModifier: "Inclua ⌘, ⌥ ou ⌃ na combinação"
+        case .commandOnly: "Só ⌘ é dos atalhos dos apps — inclua ⌥ ou ⌃"
         case .usedByPoupAI: "Atalho já usado pelo PoupAI — escolha outro"
         }
     }

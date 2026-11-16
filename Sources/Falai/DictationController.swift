@@ -52,6 +52,8 @@ final class DictationController {
 
     private var session: DictationSession?
     private var sessionMode: DictationMode = .toggleUntilSilence
+    /// "Apertar Enter" lido no começo do ditado (mudar nos Ajustes vale no próximo).
+    private var sessionPressEnter = false
     private var detector: SileroDetector?
     private var starting = false
     private var releasedWhileStarting = false
@@ -220,6 +222,12 @@ final class DictationController {
         showNotice(.problem(message), seconds: Durations.problem)
     }
 
+    /// Aviso neutro vindo de fora (ex.: modelo baixado). Não cobre um ditado em andamento.
+    func showInfo(_ message: String) {
+        guard !isBusy else { return }
+        showNotice(.notice(message), seconds: Durations.problem)
+    }
+
     // MARK: - Sessão
 
     private func begin(source override: AudioSource?) async {
@@ -249,6 +257,7 @@ final class DictationController {
             return
         }
 
+        sessionPressEnter = current.pressEnter
         let session = DictationSession(source: override ?? MicrophoneSource(), detector: detector,
                                        transcriber: sessionTranscriber, settings: current)
         self.session = session
@@ -354,8 +363,9 @@ final class DictationController {
         onHistoryChanged?()
         guard options.insertText else { return }
         inserting += 1
+        let pressEnter = sessionPressEnter
         Task {
-            let outcome = await inserter.insert(text, pressEnter: settings.settings.pressEnter)
+            let outcome = await inserter.insert(text, pressEnter: pressEnter)
             inserting -= 1
             lastUse = Date()
             runIdleWorkIfIdle()

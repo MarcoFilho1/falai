@@ -54,8 +54,7 @@ public struct ModelStore {
         var pairs: [(URL, URL, Bool)] = WhisperModel.allCases.map {
             (source.appendingPathComponent($0.rawValue), url(for: $0), isInstalled($0))
         }
-        if let vad = [Self.vadFileName, "ggml-silero-vad.bin"].map({ source.appendingPathComponent($0) })
-            .first(where: { size(of: $0) > Self.minVADBytes }) {
+        if let vad = Self.reusableVAD(in: source) {
             pairs.append((vad, vadURL, isVADInstalled))
         }
         var linked = 0
@@ -68,6 +67,19 @@ public struct ModelStore {
             linked += 1
         }
         return linked
+    }
+
+    /// O VAD de uma pasta de modelos (nome do whisper.cpp ou o do benchmark).
+    static func reusableVAD(in source: URL) -> URL? {
+        let probe = ModelStore(directory: source)
+        return [Self.vadFileName, "ggml-silero-vad.bin"].map { source.appendingPathComponent($0) }
+            .first { probe.size(of: $0) > Self.minVADBytes }
+    }
+
+    /// `linkExisting(from:)` deixaria `model` pronto para usar? (o modelo está lá, e o VAD
+    /// está lá ou já instalado aqui).
+    public func canReuse(_ model: WhisperModel, from source: URL) -> Bool {
+        ModelStore(directory: source).isInstalled(model) && (isVADInstalled || Self.reusableVAD(in: source) != nil)
     }
 
     /// Pasta com modelos que podem ser reaproveitados, se tiver pelo menos o turbo.
@@ -104,12 +116,13 @@ public struct ModelStore {
             } onCancel: {
                 task.cancel()
             }
+            // Cancelado depois do fim do download: não deixa 1,6–3 GB de `.partial` para trás.
+            try Task.checkCancellation()
         } catch {
             try? fm.removeItem(at: partial)
             if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw CancellationError() }
             throw error
         }
-        try Task.checkCancellation()
         if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
         try fm.moveItem(at: partial, to: destination)
         progress(1)

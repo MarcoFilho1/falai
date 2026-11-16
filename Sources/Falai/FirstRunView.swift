@@ -17,26 +17,39 @@ final class FirstRunModel: ObservableObject {
     @Published var linkFailure: String?
     /// Já clicou em "Abrir Ajustes" da Acessibilidade (muda a explicação para "esperando").
     @Published private(set) var askedAccessibility = false
-    let downloader = ModelDownloader()
-    let models: ModelStore
-    let reusableFolder: URL?
-    let model: WhisperModel
-    let hotKey: HotKeySpec
+    /// O modelo e o atalho dos ajustes atuais (relidos em `refresh`, a janela é reaproveitada).
+    @Published private(set) var model: WhisperModel
+    @Published private(set) var hotKey: HotKeySpec
+    /// O instalador do app (o mesmo dos Ajustes: um download por modelo).
+    let installer: ModelInstaller
+    var models: ModelStore { installer.store }
+    private let reusableFolder: URL?
+    private let settings: SettingsStore
 
     /// Tudo pronto e o usuário clicou em "Começar".
     var onFinished: (() -> Void)?
-    /// Modelos instalados (o app carrega o modelo).
+    /// "Usar o que já está no Mac" deixou o modelo pronto (o app carrega o modelo).
     var onModelsReady: (() -> Void)?
 
     private var timer: Timer?
 
-    init(models: ModelStore, settings: FalaiSettings, reusableFolder: URL?) {
-        self.models = models
+    init(installer: ModelInstaller, settings: SettingsStore, reusableFolder: URL?) {
+        self.installer = installer
+        self.settings = settings
         self.reusableFolder = reusableFolder
-        model = settings.model
-        hotKey = settings.hotKey
+        let current = settings.settings
+        model = current.model
+        hotKey = current.hotKey
         refresh()
     }
+
+    /// A pasta do Mac tem o modelo escolhido (e um VAD, se faltar aqui).
+    var canReuse: Bool {
+        guard let reusableFolder else { return false }
+        return models.canReuse(model, from: reusableFolder)
+    }
+
+    var isDownloading: Bool { installer.isRunning(model) }
 
     /// Algo falta? (decide se a janela abre na abertura do app). Não pede nada ao sistema.
     static func isNeeded(models: ModelStore, model: WhisperModel) -> Bool {
@@ -64,6 +77,9 @@ final class FirstRunModel: ObservableObject {
     }
 
     func refresh() {
+        let current = settings.settings
+        if current.model != model { model = current.model }
+        if current.hotKey != hotKey { hotKey = current.hotKey }
         let mic = AVCaptureDevice.authorizationStatus(for: .audio)
         if mic != microphone { microphone = mic }
         let ax = AXIsProcessTrusted()
@@ -94,21 +110,23 @@ final class FirstRunModel: ObservableObject {
     func reuseExisting() {
         guard let reusableFolder else { return }
         linkFailure = nil
-        do {
-            try models.linkExisting(from: reusableFolder)
-        } catch {
+        _ = try? models.linkExisting(from: reusableFolder)
+        refresh()
+        if modelsReady {
+            onModelsReady?()
+        } else {
             linkFailure = "Não deu para usar os arquivos do Mac. Tente baixar."
         }
-        refresh()
-        if modelsReady { onModelsReady?() }
     }
 
+    /// Junta-se ao download do modelo se ele já estiver baixando (ex.: pelos Ajustes).
     func download() {
         linkFailure = nil
-        downloader.start([model], store: models) { [weak self] in
-            self?.refresh()
-            self?.onModelsReady?()
-        }
+        installer.install(model)
+    }
+
+    func cancelDownload() {
+        installer.cancel(model)
     }
 
     private func open(_ link: String) {
@@ -118,12 +136,12 @@ final class FirstRunModel: ObservableObject {
 
 struct FirstRunView: View {
     @ObservedObject var model: FirstRunModel
-    @ObservedObject private var downloader: ModelDownloader
+    @ObservedObject private var installer: ModelInstaller
     var onClose: () -> Void
 
     init(model: FirstRunModel, onClose: @escaping () -> Void) {
         self.model = model
-        downloader = model.downloader
+        installer = model.installer
         self.onClose = onClose
     }
 
@@ -206,16 +224,16 @@ struct FirstRunView: View {
     private var modelsRow: some View {
         StepRow(done: model.modelsReady, symbol: "cpu", title: "Modelo de voz", detail: modelsDetail) {
             if !model.modelsReady {
-                switch downloader.phase {
+                switch installer.phase(model.model) {
                 case .running(let progress):
                     HStack(spacing: 8) {
                         ProgressView(value: progress).frame(width: 90)
                         Text(percent(progress)).monospacedDigit().foregroundStyle(.secondary)
                             .frame(width: 34, alignment: .trailing)
-                        Button("Cancelar") { downloader.cancel() }
+                        Button("Cancelar") { model.cancelDownload() }
                     }
                 case .idle, .failed:
-                    if model.reusableFolder != nil {
+                    if model.canReuse {
                         Button("Usar o que já está no Mac") { model.reuseExisting() }
                     } else {
                         Button("Baixar") { model.download() }
@@ -227,11 +245,11 @@ struct FirstRunView: View {
 
     private var modelsDetail: String {
         if model.modelsReady { return "\(model.model.displayName) instalado." }
-        if case .failed(let message) = downloader.phase { return message }
+        if case .failed(let message) = installer.phase(model.model) { return message }
         if let failure = model.linkFailure { return failure }
-        let size = model.model == .turbo ? "1,6 GB" : "3 GB"
-        if case .running = downloader.phase { return "Baixando o \(model.model.displayName) (\(size)). Pode levar alguns minutos." }
-        if model.reusableFolder != nil { return "O \(model.model.displayName) já está neste Mac. O Falaí usa o arquivo, sem copiar." }
+        let size = gigabytes(model.model)
+        if model.isDownloading { return "Baixando o \(model.model.displayName) (\(size)). Pode levar alguns minutos." }
+        if model.canReuse { return "O \(model.model.displayName) já está neste Mac. O Falaí usa o arquivo, sem copiar." }
         return "Download único de \(size); depois tudo funciona sem internet."
     }
 
@@ -247,8 +265,13 @@ struct FirstRunView: View {
                 }
                 .foregroundStyle(.secondary)
                 .accessibilityElement(children: .combine)
-            } else if model.reusableFolder != nil, !model.modelsReady, !downloader.isRunning {
-                Button("Prefiro baixar (\(model.model == .turbo ? "1,6 GB" : "3 GB"))") { model.download() }
+            } else if model.isDownloading {
+                Text("O download continua com a janela fechada; avisamos quando terminar.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if model.canReuse, !model.modelsReady {
+                Button("Prefiro baixar (\(gigabytes(model.model)))") { model.download() }
                     .buttonStyle(.link)
             }
             Spacer()

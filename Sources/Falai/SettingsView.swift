@@ -18,8 +18,9 @@ final class SettingsModel: ObservableObject {
     @Published var hotKeyProblem: String?
     /// Modelo escolhido que ainda não está no Mac (mostra a linha de download).
     @Published var modelToInstall: WhisperModel?
-    let downloader = ModelDownloader()
-    let models: ModelStore
+    /// O instalador do app (o mesmo da primeira execução: um download por modelo).
+    let installer: ModelInstaller
+    var models: ModelStore { installer.store }
     /// Pasta com modelos que já existem no Mac (benchmark), se houver.
     let reusableFolder: URL?
 
@@ -28,9 +29,9 @@ final class SettingsModel: ObservableObject {
 
     private let store: SettingsStore
 
-    init(store: SettingsStore, models: ModelStore, reusableFolder: URL?) {
+    init(store: SettingsStore, installer: ModelInstaller, reusableFolder: URL?) {
         self.store = store
-        self.models = models
+        self.installer = installer
         self.reusableFolder = reusableFolder
         settings = store.settings
     }
@@ -52,7 +53,8 @@ final class SettingsModel: ObservableObject {
 
     private func choose(_ model: WhisperModel) {
         if models.isInstalled(model) {
-            if downloader.isRunning { downloader.cancel() }
+            // Voltou para um modelo instalado: o download pedido aqui para (a linha some).
+            if let pending = modelToInstall, installer.isRunning(pending) { installer.cancel(pending) }
             modelToInstall = nil
             settings.model = model
         } else {
@@ -62,29 +64,35 @@ final class SettingsModel: ObservableObject {
 
     func canReuse(_ model: WhisperModel) -> Bool {
         guard let reusableFolder else { return false }
-        return ModelStore(directory: reusableFolder).isInstalled(model)
+        return models.canReuse(model, from: reusableFolder)
     }
 
     func reuse(_ model: WhisperModel) {
         guard let reusableFolder else { return }
-        do {
-            try models.linkExisting(from: reusableFolder)
-            if models.isInstalled(model), models.isVADInstalled { finishInstall(model) }
-        } catch {
-            downloaderFailure = "Não deu para usar os arquivos do Mac: \(error.localizedDescription)"
+        reuseFailure = nil
+        _ = try? models.linkExisting(from: reusableFolder)
+        if models.isInstalled(model), models.isVADInstalled {
+            finishInstall(model)
+        } else {
+            reuseFailure = "Não deu para usar os arquivos do Mac. Use “Baixar”."
         }
     }
 
-    /// Erro de "usar o que já está no Mac" (o do download vem do `downloader`).
-    @Published var downloaderFailure: String?
+    /// Erro de "usar o que já está no Mac" (o do download vem do `installer`).
+    @Published var reuseFailure: String?
 
     func download(_ model: WhisperModel) {
-        downloaderFailure = nil
-        downloader.start([model], store: models) { [weak self] in self?.finishInstall(model) }
+        reuseFailure = nil
+        installer.install(model)
     }
 
-    func cancelDownload() {
-        downloader.cancel()
+    func cancelDownload(_ model: WhisperModel) {
+        installer.cancel(model)
+    }
+
+    /// O instalador terminou `model` (de qualquer janela): passa a usá-lo se foi o pedido aqui.
+    func modelInstalled(_ model: WhisperModel) {
+        if modelToInstall == model { finishInstall(model) }
     }
 
     private func finishInstall(_ model: WhisperModel) {
@@ -120,12 +128,12 @@ final class SettingsModel: ObservableObject {
 
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
-    @ObservedObject private var downloader: ModelDownloader
+    @ObservedObject private var installer: ModelInstaller
     @State private var newWord = ""
 
     init(model: SettingsModel) {
         self.model = model
-        downloader = model.downloader
+        installer = model.installer
     }
 
     var body: some View {
@@ -243,9 +251,8 @@ struct SettingsView: View {
 
     @ViewBuilder
     private func installRow(_ missing: WhisperModel) -> some View {
-        let size = ModelDownloader.approximateGB(missing).formatted(.number.precision(.fractionLength(1)))
-            .replacingOccurrences(of: ".", with: ",")
-        switch downloader.phase {
+        let size = gigabytes(missing)
+        switch installer.phase(missing) {
         case .running(let progress):
             LabeledContent {
                 HStack(spacing: 10) {
@@ -255,11 +262,11 @@ struct SettingsView: View {
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                         .frame(width: 36, alignment: .trailing)
-                    Button("Cancelar") { model.cancelDownload() }
+                    Button("Cancelar") { model.cancelDownload(missing) }
                 }
             } label: {
                 Text("Baixando o \(missing.displayName)")
-                Text("\(size) GB. Pode continuar usando o \(model.settings.model.displayName).")
+                Text("\(size). Pode fechar esta janela; o \(model.settings.model.displayName) vale até terminar.")
             }
         case .idle, .failed:
             LabeledContent {
@@ -268,16 +275,15 @@ struct SettingsView: View {
                         Button("Usar o que já está no Mac") { model.reuse(missing) }
                     }
                     Button("Baixar") { model.download(missing) }
-                        .keyboardShortcut(.defaultAction)
                 }
             } label: {
                 Text("O \(missing.displayName) ainda não está neste Mac")
-                if case .failed(let message) = downloader.phase {
+                if case .failed(let message) = installer.phase(missing) {
                     Text(message).foregroundStyle(.red)
-                } else if let failure = model.downloaderFailure {
+                } else if let failure = model.reuseFailure {
                     Text(failure).foregroundStyle(.red)
                 } else {
-                    Text("Download de \(size) GB. Até terminar, o \(model.settings.model.displayName) continua valendo.")
+                    Text("Download de \(size). Até terminar, o \(model.settings.model.displayName) continua valendo.")
                 }
             }
         }
@@ -416,6 +422,16 @@ struct FlowLayout: Layout {
         if !row.indices.isEmpty { rows.append(row) }
         return rows
     }
+}
+
+/// "1,6 GB" / "3,1 GB".
+func gigabytes(_ model: WhisperModel) -> String {
+    ModelInstaller.approximateGB(model).formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "pt_BR"))) + " GB"
+}
+
+/// "40%" sem casas decimais, para a barra.
+func percent(_ value: Double) -> String {
+    "\(Int((value * 100).rounded(.down)))%"
 }
 
 extension WhisperModel {

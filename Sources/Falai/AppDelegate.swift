@@ -16,6 +16,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsModel: SettingsModel?
     private var settingsWindow: HostedWindow?
     private var firstRunWindow: HostedWindow?
+    private var firstRunModel: FirstRunModel?
+    /// Um instalador de modelos para o app todo (Ajustes e primeira execução).
+    private var installer: ModelInstaller?
     private var log: ((String) -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -51,6 +54,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.controller = controller
         self.settingsStore = settingsStore
         self.models = models
+        let installer = ModelInstaller(store: models)
+        installer.onInstalled = { [weak self] model in self?.modelInstalled(model) }
+        self.installer = installer
 
         setUpStatusItem()
         controller.onListeningChanged = { [weak self] listening in self?.setListening(listening) }
@@ -100,10 +106,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @MainActor
     @objc private func openSettings() {
-        guard let settingsStore, let models else { return }
+        guard let settingsStore, let installer else { return }
         if settingsModel == nil {
-            let model = SettingsModel(store: settingsStore, models: models,
-                                      reusableFolder: ModelStore.reusableFolder(FirstRunModel.benchmarkFolder))
+            let model = SettingsModel(store: settingsStore, installer: installer,
+                                      reusableFolder: FirstRunModel.benchmarkFolder)
             model.onChange = { [weak self] old, new in self?.apply(old: old, new: new) }
             model.onRecordingHotKey = { [weak self] recording in self?.setHotKeySuspended(recording) }
             settingsModel = model
@@ -152,19 +158,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @MainActor
     private func openFirstRun() {
-        guard let models, let settingsStore else { return }
-        if firstRunWindow?.isVisible == true {
-            firstRunWindow?.show()
+        guard let installer, let settingsStore else { return }
+        // Reaproveita a janela (e o download em andamento que ela mostra).
+        if let firstRunModel, let firstRunWindow {
+            firstRunModel.refresh()
+            firstRunWindow.show()
             return
         }
-        let model = FirstRunModel(models: models, settings: settingsStore.settings,
-                                  reusableFolder: ModelStore.reusableFolder(FirstRunModel.benchmarkFolder))
+        let model = FirstRunModel(installer: installer, settings: settingsStore,
+                                  reusableFolder: FirstRunModel.benchmarkFolder)
         model.onModelsReady = { [weak controller] in Task { await controller?.warmUp() } }
         let window = HostedWindow(title: "Bem-vindo ao Falaí") { [weak self] in
             AnyView(FirstRunView(model: model, onClose: { self?.firstRunWindow?.close() }))
         }
+        firstRunModel = model
         firstRunWindow = window
         window.show()
+    }
+
+    /// Um download terminou (com ou sem janela aberta): carrega o modelo e avisa.
+    @MainActor
+    private func modelInstalled(_ model: WhisperModel) {
+        log?("modelo instalado: \(model.rawValue)")
+        firstRunModel?.refresh()
+        settingsModel?.modelInstalled(model)
+        Task { await controller?.warmUp() }
+        controller?.showInfo("\(model.displayName) pronto — já dá para ditar")
     }
 
     // MARK: - Barra de menu

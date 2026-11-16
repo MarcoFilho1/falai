@@ -130,10 +130,22 @@ struct HotKeyRulesTests {
     @Test func needsCommandOptionOrControl() {
         #expect(HotKeySpec(keyCode: 2, carbonModifiers: 0).problem == .needsModifier)
         #expect(HotKeySpec(keyCode: 2, carbonModifiers: shift).problem == .needsModifier)
-        #expect(HotKeySpec(keyCode: 2, carbonModifiers: command | shift).problem == nil)
+        #expect(HotKeySpec(keyCode: 2, carbonModifiers: command | option | shift).problem == nil)
     }
 
     @Test func messagesInPortuguese() {
         #expect(HotKeyProblem.usedByPoupAI.message.contains("já usado pelo PoupAI"))
+    }
+}
+
+struct CommandOnlyHotKeyTests {
+    @Test func plainCommandCombosAreRefused() {
+        // ⌘W, ⌘Q, ⌘V, ⌘⇧Z… são dos apps e do sistema.
+        for key: UInt32 in [13, 12, 9, 8, 7, 6, 0, 48, 49] {
+            #expect(HotKeySpec(keyCode: key, carbonModifiers: HotKeySpec.command).problem == .commandOnly)
+        }
+        #expect(HotKeySpec(keyCode: 6, carbonModifiers: HotKeySpec.command | HotKeySpec.shift).problem == .commandOnly)
+        #expect(HotKeySpec(keyCode: 2, carbonModifiers: HotKeySpec.command | HotKeySpec.option).problem == nil)
+        #expect(HotKeySpec(keyCode: 2, carbonModifiers: HotKeySpec.command | HotKeySpec.control).problem == nil)
     }
 }
