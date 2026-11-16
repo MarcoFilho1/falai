@@ -129,14 +129,16 @@ final class NotchIsland {
         var geometry = IslandGeometry()
         let islandWidth = min(Self.maxIslandWidth, frame.width * 0.45)
         geometry.maxTextWidth = islandWidth - IslandView.chromeWidth
-        var centerX = frame.midX
+        // O notch é sempre centrado na tela; a largura sai das áreas livres dos lados
+        // (só larguras: vale com as áreas em coordenadas globais ou da tela).
+        let centerX = frame.midX
         var top = screen.visibleFrame.maxY - 8 // sem notch: logo abaixo da barra de menus
         if screen.safeAreaInsets.top > 0 {
             geometry.hasNotch = true
             geometry.notchHeight = screen.safeAreaInsets.top
-            if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea, right.minX > left.maxX {
-                geometry.notchWidth = right.minX - left.maxX
-                centerX = (left.maxX + right.minX) / 2 // as áreas já vêm em coordenadas globais
+            if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+                let width = frame.width - left.width - right.width
+                if width > 0 { geometry.notchWidth = width }
             }
             top = frame.maxY
         }
@@ -174,7 +176,8 @@ final class NotchIsland {
 
 struct IslandView: View {
     @ObservedObject var model: IslandModel
-    @ObservedObject var level: IslandLevel
+    /// Não observado aqui: só as barras observam o nível (20×/s); o texto não é remedido.
+    let level: IslandLevel
 
     static let fontSize: CGFloat = 13
     static let maxLines = 2
@@ -214,7 +217,10 @@ struct IslandView: View {
         // Com notch, encolhe de volta para o tamanho dele; sem notch, a pílula recua e esmaece.
         .frame(width: grown || !g.hasNotch ? openWidth : g.notchWidth,
                height: grown || !g.hasNotch ? nil : g.notchHeight, alignment: .top)
-        .clipShape(IslandShape(ear: 0, radius: g.hasNotch ? radius : 17, roundTop: !g.hasNotch))
+        // Camada única recortada pela ilha: o texto (que troca sem animação) nunca vaza
+        // para fora enquanto o fundo ainda está crescendo com a mola.
+        .compositingGroup()
+        .mask(IslandShape(ear: 0, radius: g.hasNotch ? radius : 17, roundTop: !g.hasNotch))
         .background(
             IslandShape(ear: g.hasNotch ? Self.ear : 0, radius: g.hasNotch ? radius : 17, roundTop: !g.hasNotch)
                 .fill(Color.black)
@@ -257,7 +263,7 @@ struct IslandView: View {
     @ViewBuilder private var glyph: some View {
         switch model.content {
         case .listening:
-            LevelBars(level: level.value, active: true)
+            LiveLevelBars(level: level)
         case .finishing:
             LevelBars(level: 0, active: false)
         case .final:
@@ -333,6 +339,13 @@ private struct IslandShape: Shape {
         p.closeSubpath()
         return p
     }
+}
+
+/// Única view que observa o nível do microfone.
+private struct LiveLevelBars: View {
+    @ObservedObject var level: IslandLevel
+
+    var body: some View { LevelBars(level: level.value, active: true) }
 }
 
 /// Quatro barras brancas que sobem com a voz; paradas e apagadas quando não está ouvindo.

@@ -13,6 +13,10 @@ final class DictationController {
         /// `false` com `--sem-inserir` ou `--simular-arquivo`: nada vai para a área de
         /// transferência nem vira tecla; o texto só entra no histórico.
         var insertText = true
+        /// `false` no `--simular-arquivo`: não registra o Esc global (QA não prende teclas).
+        var grabEscape = true
+        /// Mede cada chamada ao Whisper e escreve no `log` (QA).
+        var timeTranscriptions = false
         /// QA: ilha sempre na tela com notch (`--tela-notch`).
         var preferNotchScreen = false
         /// Linhas para o stderr (QA com `--simular-arquivo`).
@@ -54,6 +58,8 @@ final class DictationController {
     private var escape: GlobalHotKey?
 
     private var lastPartial: String?
+    /// `.failed` da sessão em andamento: não cobre a prévia ao vivo; aparece com o final.
+    private var sessionFailures: [String] = []
     private var shownFinishing = false
     private var smoothedLevel: CGFloat = 0
     private var watchdog: AudioWatchdog?
@@ -116,9 +122,7 @@ final class DictationController {
         guard let session else { return }
         session.cancel()
         endSession()
-        notices.removeAll()
-        noticeTimer?.invalidate()
-        noticeTimer = nil
+        clearNotices()
         base = nil
         render()
     }
@@ -196,7 +200,7 @@ final class DictationController {
         }
 
         let session = DictationSession(source: override ?? MicrophoneSource(), detector: detector,
-                                       transcriber: transcriber, settings: current)
+                                       transcriber: sessionTranscriber, settings: current)
         self.session = session
         do {
             try session.start(mode: mode) { [weak self, weak session] event in
@@ -216,6 +220,12 @@ final class DictationController {
     private static func startFailureMessage(_ error: Error, simulated: Bool) -> String {
         if let known = error as? AudioSourceError, let text = known.errorDescription { return text }
         return simulated ? "Não foi possível abrir o arquivo de áudio" : "Não foi possível abrir o microfone"
+    }
+
+    /// Com `timeTranscriptions`, um invólucro que mede cada chamada (QA).
+    private var sessionTranscriber: any Transcribing {
+        guard options.timeTranscriptions, let log = options.log else { return transcriber }
+        return TimedTranscriber(transcriber, log: log)
     }
 
     private func microphoneAllowed() async -> Bool {
@@ -239,9 +249,8 @@ final class DictationController {
             smoothedLevel = 0
             fileAudioEndedAt = nil
             finishingAt = nil
-            notices.removeAll() // um aviso velho não cobre o "Ouvindo…" novo
-            noticeTimer?.invalidate()
-            noticeTimer = nil
+            sessionFailures = []
+            clearNotices() // um aviso velho não cobre o "Ouvindo…" novo
             base = .listening(text: nil)
             render(reposition: true)
             registerEscape()
@@ -258,11 +267,12 @@ final class DictationController {
             }
         case .failed(let reason):
             options.log?("falha: \(reason)")
-            showNotice(.problem(reason), seconds: Durations.problem)
+            if !sessionFailures.contains(reason) { sessionFailures.append(reason) }
         case .final(let text):
             if let fileEnd = fileAudioEndedAt { logTimings(text: text, fileEnd: fileEnd) }
             endSession()
             base = nil
+            clearNotices() // aviso velho na fila não atrasa nem cobre o final
             deliver(text)
         }
     }
@@ -277,19 +287,19 @@ final class DictationController {
         onListeningChanged?(false)
     }
 
+    /// Final primeiro (1 s, se diferente da prévia), depois os problemas da sessão (3 s).
     private func deliver(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else {
-            render() // nada dito: a bolinha some sem inserir
-            return
+        let failures = sessionFailures
+        sessionFailures = []
+        if !text.isEmpty, text != lastPartial?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            showNotice(.final(text), seconds: Durations.final)
         }
+        for reason in failures { showNotice(.problem(reason), seconds: Durations.problem) }
+        render() // nada dito e nenhum problema: a ilha some sem inserir
+        guard !text.isEmpty else { return }
         history.add(text)
         onHistoryChanged?()
-        if text != lastPartial?.trimmingCharacters(in: .whitespacesAndNewlines) {
-            showNotice(.final(text), seconds: Durations.final)
-        } else {
-            render()
-        }
         guard options.insertText else { return }
         inserting += 1
         Task {
@@ -304,7 +314,7 @@ final class DictationController {
     // MARK: - Esc, nível e vigia do microfone
 
     private func registerEscape() {
-        guard escape == nil else { return }
+        guard options.grabEscape, escape == nil else { return }
         escape = GlobalHotKey(id: 2, spec: Self.escapeKey, onPress: { [weak self] in
             self?.cancel()
         }, onRelease: nil)
@@ -360,6 +370,12 @@ final class DictationController {
 
     // MARK: - Bolinha
 
+    private func clearNotices() {
+        notices.removeAll()
+        noticeTimer?.invalidate()
+        noticeTimer = nil
+    }
+
     private func showNotice(_ content: IslandContent, seconds: TimeInterval) {
         notices.append((content, seconds))
         switch content {
@@ -396,6 +412,36 @@ final class DictationController {
         options.log?(String(format: "tempo fim do áudio → final: %.2f s (inclui o silêncio até parar)", now - fileEnd))
         if let finishingAt {
             options.log?(String(format: "tempo fim do silêncio → final: %.2f s", now - finishingAt))
+        } else {
+            // O vigia olha o estado a cada 0,05 s; o final veio antes da próxima olhada.
+            options.log?("tempo fim do silêncio → final: < 0.05 s")
         }
+    }
+}
+
+/// Mede cada chamada ao Whisper (prévia ou trecho) e escreve o tempo no log (QA).
+actor TimedTranscriber: Transcribing {
+    private let inner: WhisperTranscriber
+    private let log: @MainActor (String) -> Void
+
+    init(_ inner: WhisperTranscriber, log: @escaping @MainActor (String) -> Void) {
+        self.inner = inner
+        self.log = log
+    }
+
+    func transcribe(_ samples: [Float], prompt: String, abort: AbortSignal?) async throws -> String {
+        let started = ProcessInfo.processInfo.systemUptime
+        let kind = abort == nil ? "trecho" : "prévia"
+        defer {
+            let line = String(format: "whisper %@ %.1f s de áudio: %.2f s%@", kind, Double(samples.count) / 16_000,
+                              ProcessInfo.processInfo.systemUptime - started, abort?.isAborted == true ? " (abortada)" : "")
+            Task { @MainActor [log] in log(line) }
+        }
+        return try await inner.transcribe(samples, prompt: prompt, abort: abort)
+    }
+
+    func unload() {
+        let inner = inner
+        Task { await inner.unload() }
     }
 }

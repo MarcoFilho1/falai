@@ -258,6 +258,24 @@ struct DictationSessionTests {
         #expect(await transcriber.maxConcurrent == 1)
     }
 
+    @Test func noPreviewDuringTrailingSilence() async throws {
+        // Fala até 1,5 s (último quadro de fala termina na amostra 47·512 = 24 064), depois
+        // silêncio. Uma prévia no silêncio do fim não muda o texto e só atrasa o segmento
+        // final (o encoder não para no meio): nenhuma prévia pode cobrir mais que um bloco
+        // (0,1 s = 1 600 amostras) depois do fim da fala.
+        let transcriber = RecordingTranscriber()
+        let script: [(speech: Bool, seconds: Double)] = [(true, 1.5), (false, 1.6)]
+        let session = makeSession(PacedSource(seconds: 3.1, interval: 0.05), ScriptedDetector(script), transcriber,
+                                  preview: .milliseconds(10))
+        let log = EventLog()
+        try session.start(onEvent: log.record)
+        #expect(await waitUntil { !log.finals.isEmpty })
+        #expect(log.finals == ["trecho 1"])
+        let previews = await transcriber.previewCalls
+        #expect(!previews.isEmpty) // houve prévia durante a fala
+        #expect(previews.allSatisfy { $0 <= 24_064 + 1_600 }, "prévias: \(previews)")
+    }
+
     @Test func previewUsesLastEightSeconds() async throws {
         let transcriber = RecordingTranscriber()
         let session = makeSession(PacedSource(seconds: 12, interval: 0.005), ScriptedDetector([(true, 12)]), transcriber,

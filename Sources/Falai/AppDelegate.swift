@@ -29,6 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var options = DictationController.Options()
         options.insertText = !launch.noInsert && launch.simulatedFile == nil
         options.preferNotchScreen = launch.preferNotchScreen
+        if launch.simulatedFile != nil {
+            options.grabEscape = false // QA nunca prende teclas
+            options.timeTranscriptions = true
+        }
         if launch.simulatedFile != nil || launch.noInsert {
             options.log = { line in FileHandle.standardError.write(Data("falai: \(line)\n".utf8)) }
         }

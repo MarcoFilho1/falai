@@ -51,6 +51,12 @@ public struct Segmenter {
 
     public var openSegmentStart: Int? { segmentStart }
 
+    /// Fim (em amostras) do último quadro de fala; 0 se ainda não houve fala.
+    public var lastSpeechEnd: Int { heardSpeech ? (lastSpeechFrame + 1) * Self.frameSamples : 0 }
+
+    /// Silêncio contínuo desde o último quadro de fala (ou desde o início), em segundos.
+    public var trailingSilenceSeconds: Double { Double(silenceRun) * config.frameSeconds }
+
     public mutating func feed(probabilities: [Float]) -> [SegmenterEvent] {
         var events: [SegmenterEvent] = []
         for p in probabilities where !ended {
