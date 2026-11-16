@@ -195,8 +195,8 @@ final class DictationController {
 
     /// Esc ou cancelamento externo: para tudo e não insere nada.
     func cancel() {
-        guard let session else { return }
         inserter.resetSpacing()
+        guard let session else { return }
         session.cancel()
         endSession()
         clearNotices()

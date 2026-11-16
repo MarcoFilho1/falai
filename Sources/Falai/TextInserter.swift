@@ -46,9 +46,10 @@ final class TextInserter {
             return outcome
         case .pasted:
             let front = NSWorkspace.shared.frontmostApplication
-            let app = AppIdentity(pid: front?.processIdentifier ?? -1, bundleID: front?.bundleIdentifier)
-            let prefix = spacing.prefix(for: text, app: app, now: Date())
-            spacing.record(text: text, app: app, now: Date(), pressedEnter: pressEnter)
+            let app = front.map { AppIdentity(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier) }
+            let now = Date()
+            let prefix = spacing.prefix(for: text, app: app, now: now)
+            spacing.record(text: text, app: app, now: now, pressedEnter: pressEnter)
             let snapshot = PasteboardSnapshot.capture(pasteboard)
             let ours = DictationPasteboard.write(prefix + text, to: pasteboard, concealed: false)
             post(key: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)

@@ -30,8 +30,8 @@ public struct SpacingPolicy: Equatable, Sendable {
     ]
 
     /// "" ou " " para colocar antes de `text`.
-    public func prefix(for text: String, app: AppIdentity, now: Date) -> String {
-        guard let last, !last.endsOpen, last.app == app else { return "" }
+    public func prefix(for text: String, app: AppIdentity?, now: Date) -> String {
+        guard let app, let last, !last.endsOpen, last.app == app else { return "" }
         let age = now.timeIntervalSince(last.time)
         guard age >= 0, age < Self.window else { return "" }
         guard let first = text.first,
@@ -41,7 +41,9 @@ public struct SpacingPolicy: Equatable, Sendable {
     }
 
     /// Chamar só depois de uma colagem (`.pasted`); `text` é o ditado, sem o espaço.
-    public mutating func record(text: String, app: AppIdentity, now: Date, pressedEnter: Bool) {
+    public mutating func record(text: String, app: AppIdentity?, now: Date, pressedEnter: Bool) {
+        // Sem app em foco não há o que comparar: esquece a anterior e não grava nada.
+        guard let app else { last = nil; return }
         let tail = text.last
         let ends = tail.map { $0.isWhitespace || $0.isNewline } ?? true
         last = Last(app: app, time: now, endsOpen: ends || pressedEnter)

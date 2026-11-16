@@ -50,4 +50,10 @@ struct SpacingPolicyTests {
         p.reset()
         #expect(p.prefix(for: "oi", app: app, now: t0 + 1) == "")
     }
+    @Test func noFrontmostAppNoSpaceAndNothingRecorded() {
+        #expect(policy().prefix(for: "oi", app: nil, now: t0 + 1) == "")
+        var p = policy()
+        p.record(text: "x.", app: nil, now: t0 + 2, pressedEnter: false)
+        #expect(p.prefix(for: "oi", app: app, now: t0 + 3) == "")
+    }
 }
