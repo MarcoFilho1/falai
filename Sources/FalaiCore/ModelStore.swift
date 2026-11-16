@@ -3,15 +3,24 @@ import Foundation
 /// Onde ficam os modelos e como baixá-los (única chamada de rede do app).
 public struct ModelStore {
     public static let vadFileName = "ggml-silero-v5.1.2.bin"
-    private static let whisperBase = URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/")!
-    private static let vadRemote = URL(string: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin")!
+    private static let defaultWhisperBase = URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/")!
+    private static let defaultVADRemote = URL(string: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin")!
     private static let minModelBytes: Int64 = 100_000_000
     private static let minVADBytes: Int64 = 500_000
 
     public let directory: URL
+    private let whisperBase: URL
+    private let vadRemote: URL
 
     public init(directory: URL = Paths.models) {
+        self.init(directory: directory, whisperBase: Self.defaultWhisperBase, vadRemote: Self.defaultVADRemote)
+    }
+
+    /// Testes: baixa de outro lugar (ex.: `file://`, sem rede).
+    init(directory: URL, whisperBase: URL, vadRemote: URL) {
         self.directory = directory
+        self.whisperBase = whisperBase
+        self.vadRemote = vadRemote
     }
 
     public var vadURL: URL { directory.appendingPathComponent(Self.vadFileName) }
@@ -27,11 +36,44 @@ public struct ModelStore {
     public var isVADInstalled: Bool { size(of: vadURL) > Self.minVADBytes }
 
     public func download(_ model: WhisperModel, progress: @escaping @Sendable (Double) -> Void) async throws {
-        try await fetch(Self.whisperBase.appendingPathComponent(model.rawValue), to: url(for: model), progress: progress)
+        try await fetch(whisperBase.appendingPathComponent(model.rawValue), to: url(for: model), progress: progress)
     }
 
     public func downloadVAD() async throws {
-        try await fetch(Self.vadRemote, to: vadURL, progress: { _ in })
+        try await fetch(vadRemote, to: vadURL, progress: { _ in })
+    }
+
+    /// Modelos que já existem em outra pasta (ex.: o benchmark): cria links simbólicos
+    /// em `directory` em vez de copiar 1,6–3 GB. Liga o turbo, o large (se houver) e o
+    /// VAD (`ggml-silero-v5.1.2.bin` ou `ggml-silero-vad.bin`). Não mexe no que já está
+    /// instalado. Devolve quantos links criou.
+    @discardableResult
+    public func linkExisting(from source: URL) throws -> Int {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        var pairs: [(URL, URL, Bool)] = WhisperModel.allCases.map {
+            (source.appendingPathComponent($0.rawValue), url(for: $0), isInstalled($0))
+        }
+        if let vad = [Self.vadFileName, "ggml-silero-vad.bin"].map({ source.appendingPathComponent($0) })
+            .first(where: { size(of: $0) > Self.minVADBytes }) {
+            pairs.append((vad, vadURL, isVADInstalled))
+        }
+        var linked = 0
+        for (from, to, installed) in pairs where !installed && size(of: from) > 0 {
+            // Um link quebrado ou um arquivo pequeno demais no lugar: troca pelo link.
+            if (try? fm.destinationOfSymbolicLink(atPath: to.path)) != nil || fm.fileExists(atPath: to.path) {
+                try fm.removeItem(at: to)
+            }
+            try fm.createSymbolicLink(at: to, withDestinationURL: from.resolvingSymlinksInPath())
+            linked += 1
+        }
+        return linked
+    }
+
+    /// Pasta com modelos que podem ser reaproveitados, se tiver pelo menos o turbo.
+    public static func reusableFolder(_ candidate: URL) -> URL? {
+        let store = ModelStore(directory: candidate)
+        return store.isInstalled(.turbo) ? candidate : nil
     }
 
     /// Tamanho do arquivo final (segue links simbólicos).
@@ -45,17 +87,29 @@ public struct ModelStore {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let partial = destination.appendingPathExtension("partial")
+        try Task.checkCancellation()
         let delegate = DownloadDelegate(partial: partial, progress: progress)
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                delegate.continuation = continuation
-                session.downloadTask(with: remote).resume()
+        // A tarefa existe antes do handler de cancelamento: cancelar nunca invalida a sessão
+        // antes de `downloadTask(with:)` (isso lançava NSException). Uma tarefa cancelada
+        // antes do `resume()` só termina com `URLError(.cancelled)`.
+        let task = session.downloadTask(with: remote)
+        do {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    delegate.continuation = continuation
+                    task.resume()
+                }
+            } onCancel: {
+                task.cancel()
             }
-        } onCancel: {
-            session.invalidateAndCancel()
+        } catch {
+            try? fm.removeItem(at: partial)
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+            throw error
         }
+        try Task.checkCancellation()
         if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
         try fm.moveItem(at: partial, to: destination)
         progress(1)

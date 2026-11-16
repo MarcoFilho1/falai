@@ -35,7 +35,8 @@ final class DictationController {
     private static let escapeKey = HotKeySpec(keyCode: 53, carbonModifiers: 0) // kVK_Escape
 
     private let settings: SettingsStore
-    private let transcriber: WhisperTranscriber
+    /// Troca quando o modelo muda nos Ajustes (`switchModel`).
+    private var transcriber: WhisperTranscriber
     private let models: ModelStore
     private let history: History
     private let options: Options
@@ -65,6 +66,11 @@ final class DictationController {
     private var watchdog: AudioWatchdog?
     private var ticker: Timer?
 
+    /// Último ditado (começo ou fim) ou carga do modelo: base do `IdleUnloader`.
+    private(set) var lastUse = Date()
+    /// Mudanças de ajustes que esperam o ditado em andamento acabar.
+    private var idleWork: [() -> Void] = []
+
     private var base: IslandContent?
     private var notices: [(content: IslandContent, seconds: TimeInterval)] = []
     private var noticeTimer: Timer?
@@ -85,6 +91,45 @@ final class DictationController {
 
     /// Ouvindo, transcrevendo, começando ou colando (a Tarefa 9 recusa clientes enquanto isso).
     var isBusy: Bool { session != nil || starting || inserting > 0 }
+
+    // MARK: - Ajustes ao vivo
+
+    /// Roda já se não houver ditado; senão, assim que ele acabar. Ajustes nunca mudam
+    /// debaixo de uma sessão (atalho, modelo); modo e vocabulário a sessão já lê no começo.
+    func whenIdle(_ work: @escaping () -> Void) {
+        idleWork.append(work)
+        runIdleWorkIfIdle()
+    }
+
+    private func runIdleWorkIfIdle() {
+        guard !isBusy, !idleWork.isEmpty else { return }
+        let pending = idleWork
+        idleWork.removeAll()
+        pending.forEach { $0() }
+    }
+
+    /// Descarrega o modelo atual e passa a usar outro (carrega já, para o próximo ditado
+    /// não esperar). Chame via `whenIdle`.
+    func switchModel(to model: WhisperModel) {
+        let old = transcriber
+        transcriber = WhisperTranscriber(modelURL: models.url(for: model), vadModelURL: models.vadURL)
+        options.log?("modelo trocado para \(model.rawValue)")
+        Task {
+            await old.unload()
+            await warmUp()
+        }
+    }
+
+    /// `IdleUnloader`: descarrega se a política mandar e o modelo estiver na memória.
+    func unloadModelIfIdle(policy: IdlePolicy, now: Date = Date()) async -> Bool {
+        guard policy.shouldUnload(lastUse: lastUse, now: now, isBusy: isBusy) else { return false }
+        let transcriber = transcriber
+        guard await transcriber.isLoaded else { return false }
+        // Um ditado pode ter começado enquanto esperava o actor.
+        guard policy.shouldUnload(lastUse: lastUse, now: Date(), isBusy: isBusy) else { return false }
+        await transcriber.unload()
+        return true
+    }
 
     // MARK: - Atalho
 
@@ -148,6 +193,7 @@ final class DictationController {
         guard models.isInstalled(current.model), models.isVADInstalled else { return }
         let started = ProcessInfo.processInfo.systemUptime
         _ = try? await transcriber.transcribe([Float](repeating: 0, count: 16_000), prompt: "")
+        lastUse = Date()
         options.log?(String(format: "modelo carregado em %.2f s", ProcessInfo.processInfo.systemUptime - started))
     }
 
@@ -178,7 +224,11 @@ final class DictationController {
 
     private func begin(source override: AudioSource?) async {
         let mode = sessionMode
-        defer { starting = false }
+        lastUse = Date()
+        defer {
+            starting = false
+            runIdleWorkIfIdle()
+        }
 
         let current = settings.settings
         guard models.isInstalled(current.model), models.isVADInstalled else {
@@ -279,12 +329,14 @@ final class DictationController {
 
     /// Chamado quando o ditado acaba (final ou cancelado).
     private func endSession() {
+        lastUse = Date()
         session = nil
         escape = nil // devolve o Esc aos outros apps
         ticker?.invalidate()
         ticker = nil
         watchdog = nil
         onListeningChanged?(false)
+        runIdleWorkIfIdle()
     }
 
     /// Final primeiro (1 s, se diferente da prévia), depois os problemas da sessão (3 s).
@@ -305,6 +357,8 @@ final class DictationController {
         Task {
             let outcome = await inserter.insert(text, pressEnter: settings.settings.pressEnter)
             inserting -= 1
+            lastUse = Date()
+            runIdleWorkIfIdle()
             if case .copiedOnly(let reason) = outcome {
                 showNotice(.notice(reason), seconds: Durations.notice)
             }

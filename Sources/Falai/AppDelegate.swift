@@ -1,5 +1,6 @@
 import AppKit
 import FalaiCore
+import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let historyTitleLimit = 60
@@ -9,6 +10,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hotKey: GlobalHotKey?
     private var controller: DictationController?
     private var history: History?
+    private var settingsStore: SettingsStore?
+    private var models: ModelStore?
+    private var idleUnloader: IdleUnloader?
+    private var settingsModel: SettingsModel?
+    private var settingsWindow: HostedWindow?
+    private var firstRunWindow: HostedWindow?
+    private var log: ((String) -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated { setUp() }
@@ -33,31 +41,130 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             options.grabEscape = false // QA nunca prende teclas
             options.timeTranscriptions = true
         }
-        if launch.simulatedFile != nil || launch.noInsert {
+        if launch.simulatedFile != nil || launch.noInsert || launch.verbose {
             options.log = { line in FileHandle.standardError.write(Data("falai: \(line)\n".utf8)) }
         }
+        log = options.log
         let controller = DictationController(settings: settingsStore, transcriber: transcriber, models: models,
                                              history: history, options: options)
         self.history = history
         self.controller = controller
+        self.settingsStore = settingsStore
+        self.models = models
 
         setUpStatusItem()
         controller.onListeningChanged = { [weak self] listening in self?.setListening(listening) }
+        controller.onNeedsModels = { [weak self] in self?.openFirstRun() }
+
+        let unloader = IdleUnloader(controller: controller, settings: settingsStore, log: options.log)
+        unloader.start()
+        idleUnloader = unloader
 
         if let file = launch.simulatedFile {
             // QA: um ditado do arquivo, sem atalho, sem microfone, sem inserir.
             controller.simulate(file: file)
+            if let delay = launch.repeatAfter {
+                // QA do descarregamento: um segundo ditado depois de `delay` s parado.
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak controller] in
+                    guard let controller, !controller.isBusy else { return }
+                    controller.simulate(file: file)
+                }
+            }
             return
         }
         Task { await controller.warmUp() }
-        hotKey = GlobalHotKey(id: 1, spec: settings.hotKey, onPress: { [weak controller] in
+        if !registerHotKey(settings.hotKey) {
+            controller.showProblem("O atalho já é usado por outro app — troque em Ajustes")
+        }
+        if launch.openSettings { openSettings() }
+        if launch.openFirstRun || FirstRunModel.isNeeded(models: models, model: settings.model) {
+            openFirstRun()
+        }
+    }
+
+    /// (Re)registra o atalho global. Falha se outro app já usa a combinação.
+    @MainActor
+    @discardableResult
+    private func registerHotKey(_ spec: HotKeySpec) -> Bool {
+        hotKey = nil // solta o antigo antes (a mesma combinação não registra duas vezes)
+        guard let controller else { return false }
+        hotKey = GlobalHotKey(id: 1, spec: spec, onPress: { [weak controller] in
             MainActor.assumeIsolated { controller?.hotKeyPressed() }
         }, onRelease: { [weak controller] in
             MainActor.assumeIsolated { controller?.hotKeyReleased() }
         })
-        if hotKey == nil {
-            controller.showProblem("O atalho já é usado por outro app — troque em Ajustes")
+        return hotKey != nil
+    }
+
+    // MARK: - Ajustes e primeira execução
+
+    @MainActor
+    @objc private func openSettings() {
+        guard let settingsStore, let models else { return }
+        if settingsModel == nil {
+            let model = SettingsModel(store: settingsStore, models: models,
+                                      reusableFolder: ModelStore.reusableFolder(FirstRunModel.benchmarkFolder))
+            model.onChange = { [weak self] old, new in self?.apply(old: old, new: new) }
+            model.onRecordingHotKey = { [weak self] recording in self?.setHotKeySuspended(recording) }
+            settingsModel = model
+            settingsWindow = HostedWindow(title: "Ajustes do Falaí") { AnyView(SettingsView(model: model)) }
         }
+        settingsModel?.reload()
+        settingsWindow?.show()
+    }
+
+    /// Ajustes mudaram: aplica sem reiniciar, mas nunca no meio de um ditado.
+    @MainActor
+    private func apply(old: FalaiSettings, new: FalaiSettings) {
+        guard let controller else { return }
+        if old.hotKey != new.hotKey {
+            controller.whenIdle { [weak self] in
+                guard let self else { return }
+                if self.registerHotKey(new.hotKey) {
+                    self.log?("atalho: \(HotKeyFormat.string(new.hotKey))")
+                } else {
+                    // Outro app já tem essa combinação: volta para a anterior.
+                    self.settingsModel?.hotKeyProblem = "\(HotKeyFormat.string(new.hotKey)): outro app já usa esse atalho"
+                    self.settingsModel?.settings.hotKey = old.hotKey
+                }
+            }
+        }
+        if old.model != new.model {
+            controller.whenIdle { [weak controller] in controller?.switchModel(to: new.model) }
+        }
+        // Modo, silêncio, Enter e vocabulário: o próximo ditado já lê do SettingsStore.
+    }
+
+    /// Enquanto o gravador de atalho escuta, o atalho atual não pode estar registrado
+    /// (o sistema o entregaria ao Falaí, não à janela).
+    @MainActor
+    private func setHotKeySuspended(_ suspended: Bool) {
+        guard let controller, let settingsStore else { return }
+        controller.whenIdle { [weak self] in
+            guard let self else { return }
+            if suspended {
+                self.hotKey = nil
+            } else if self.hotKey == nil {
+                self.registerHotKey(settingsStore.settings.hotKey)
+            }
+        }
+    }
+
+    @MainActor
+    private func openFirstRun() {
+        guard let models, let settingsStore else { return }
+        if firstRunWindow?.isVisible == true {
+            firstRunWindow?.show()
+            return
+        }
+        let model = FirstRunModel(models: models, settings: settingsStore.settings,
+                                  reusableFolder: ModelStore.reusableFolder(FirstRunModel.benchmarkFolder))
+        model.onModelsReady = { [weak controller] in Task { await controller?.warmUp() } }
+        let window = HostedWindow(title: "Bem-vindo ao Falaí") { [weak self] in
+            AnyView(FirstRunView(model: model, onClose: { self?.firstRunWindow?.close() }))
+        }
+        firstRunWindow = window
+        window.show()
     }
 
     // MARK: - Barra de menu
@@ -72,9 +179,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         historyMenu.delegate = self
         menu.addItem(recent)
         menu.addItem(.separator())
-        // A janela de ajustes chega na Tarefa 8; até lá o item aparece desativado.
-        let settingsItem = NSMenuItem(title: "Ajustes…", action: nil, keyEquivalent: ",")
-        settingsItem.isEnabled = false
+        let settingsItem = NSMenuItem(title: "Ajustes…", action: #selector(openSettings), keyEquivalent: ",")
+        settingsItem.target = self
         menu.addItem(settingsItem)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Sair do Falaí", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -132,6 +238,14 @@ struct LaunchOptions {
     var noInsert = false
     /// `--tela-notch`: a ilha aparece na tela com notch (QA), não na da janela em foco.
     var preferNotchScreen = false
+    /// `--abrir-ajustes`: abre a janela de Ajustes na abertura (QA).
+    var openSettings = false
+    /// `--primeira-execucao`: abre a primeira execução mesmo com tudo pronto (QA).
+    var openFirstRun = false
+    /// `--repetir-apos <s>` (com `--simular-arquivo`): segundo ditado depois de s segundos (QA do descarregamento).
+    var repeatAfter: TimeInterval?
+    /// `--log`: linhas de diagnóstico no stderr (ex.: descarregamento do modelo).
+    var verbose = false
 
     init(arguments: [String]) {
         var i = 1
@@ -144,6 +258,15 @@ struct LaunchOptions {
                 preferNotchScreen = true
             case "--sem-inserir":
                 noInsert = true
+            case "--abrir-ajustes":
+                openSettings = true
+            case "--primeira-execucao":
+                openFirstRun = true
+            case "--log":
+                verbose = true
+            case "--repetir-apos" where i + 1 < arguments.count:
+                repeatAfter = TimeInterval(arguments[i + 1])
+                i += 1
             default:
                 break
             }
