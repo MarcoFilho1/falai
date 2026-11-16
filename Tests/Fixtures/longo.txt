@@ -4,3 +4,9 @@ despesas
 salário
 relatório
 etapa
+fatura
+fone
+transporte
+configuração
+servidor
+mensagem

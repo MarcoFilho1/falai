@@ -7,9 +7,9 @@ Geradas por `scripts/gerar-fixtures.sh` (voz `Luciana` do `say`, pt-BR; `ffmpeg`
 | `ifood.wav` | "quanto eu gastei no iFood em outubro" (~2,7 s) | transcrição curta; deve conter `ifood` |
 | `silencio.wav` | 4 s de silêncio digital | VAD/transcrição não deve inventar texto |
 | `ruido.wav` | 4 s de ruído branco baixo (`anoisesrc a=0.02`) | idem, com ruído |
-| `longo.wav` | 12 frases (~65 s), 0,8 s de silêncio entre elas | atravessa a janela de 30 s do Whisper |
-| `longo.txt` | palavras-chave, uma por frase: `ifood`, `caixinha`, `despesas`, `salário`, `relatório`, `etapa` | cada uma deve aparecer na transcrição de `longo.wav` |
+| `longo.wav` | 12 frases distintas (~69,6 s), 0,8 s de silêncio entre elas | atravessa a janela de 30 s do Whisper |
+| `longo.txt` | 12 palavras-chave, uma por frase, cada uma em exatamente uma frase: `ifood`, `caixinha`, `despesas`, `salário`, `relatório`, `etapa`, `fatura`, `fone`, `transporte`, `configuração`, `servidor`, `mensagem` | cada uma deve aparecer na transcrição de `longo.wav` |
 
 ## longo.wav
 
-Frases 08, 10, 12, 13, 19 e 20 do `voz-benchmark/frases.tsv`. As seis juntas dão cerca de 32 s, abaixo dos 35 s exigidos, então a sequência é repetida duas vezes (`REPETICOES=2` no script). As palavras-chave de `longo.txt` continuam válidas (cada uma aparece duas vezes). O silêncio das pontas de cada frase é aparado (`silenceremove`) antes de unir com 0,8 s de silêncio; nenhuma pausa interna passa de 1,2 s (`silencedetect=noise=-40dB:d=1.2` não reporta nada).
+12 frases distintas, cada uma uma só vez, do `voz-benchmark/frases.tsv`: 08, 10, 12, 13, 19, 20 (as do brief) e 09, 11, 14, 04, 07, 18. Seis frases dariam só ~32 s; com doze o total passa de 35 s e atravessa a janela de 30 s do Whisper. Sem repetição, uma palavra-chave faltando na transcrição significa trecho perdido. O script confere que cada palavra-chave aparece em exatamente uma frase e que a duração é > 35 s (falha se não for). O silêncio das pontas de cada frase é aparado (`silenceremove`) antes de unir com 0,8 s de silêncio; nenhuma pausa interna passa de 1,2 s (`silencedetect=noise=-40dB:d=1.2` não reporta nada).
