@@ -209,3 +209,17 @@ final class PacedSource: BlockSource, @unchecked Sendable {
         super.init(seconds: seconds, blockInterval: interval)
     }
 }
+
+/// Primeiro trecho: "trecho 1" na hora. Do segundo em diante: trava (até a tarefa ser cancelada).
+actor StuckSecondTranscriber: Transcribing {
+    private var calls = 0
+
+    func transcribe(_ samples: [Float], prompt: String, abort: AbortSignal?) async throws -> String {
+        calls += 1
+        if calls == 1 { return "trecho 1" }
+        try await Task.sleep(for: .seconds(3_600))
+        return "nunca"
+    }
+
+    func unload() {}
+}

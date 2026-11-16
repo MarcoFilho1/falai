@@ -40,6 +40,11 @@ no histórico**: o texto vai só para o cliente.
 
 `stop` e `cancel` sem sessão são ignorados. Fechar a conexão no meio é o mesmo que `cancel`.
 
+Nos dois modos há um teto de 5 min ouvindo (uma TV ao fundo nunca vira silêncio; um `stop` que se perdeu): passado
+isso, o Falaí para de ouvir sozinho e manda o `final` com o que ouviu. Se o texto final demorar mais de 15 s depois
+de parar de ouvir, sai um `error` ("O texto final demorou demais; saiu o que já estava pronto.") e logo depois o
+`final` com os trechos já transcritos.
+
 ## Falaí → cliente
 
 | Mensagem | Quando |
@@ -69,6 +74,7 @@ cliente); um `error` antes de `listening` quer dizer "não começou".
 ## Enquanto um cliente ouve
 
 - O atalho do Falaí (⌃⌥D) não começa um ditado: a ilha mostra "Microfone em uso por outro app".
+- O ícone do Falaí na barra de menus fica cheio (o mesmo do ditado), para o usuário saber que o microfone está aberto.
 - O modelo não é descarregado por inatividade e mudanças de Ajustes (atalho, modelo) esperam a sessão acabar.
 
 ## Exemplo de sessão completa

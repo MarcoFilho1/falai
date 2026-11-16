@@ -23,6 +23,8 @@ cp "$BIN_DIR/Falai" "$APP/Contents/MacOS/Falai"
 cp -R "$BIN_DIR/whisper.framework" "$APP/Contents/Frameworks/"
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/Falai"
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+# Modelo do item de login: o interruptor "Abrir no login" dos Ajustes usa o mesmo do instalar.sh.
+cp scripts/dev.falai.plist.template "$APP/Contents/Resources/"
 VERSION="$(git describe --tags --always 2>/dev/null || echo dev)"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

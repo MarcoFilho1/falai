@@ -51,8 +51,9 @@ final class DictationController {
     var onNeedsModels: (() -> Void)?
     /// Para o ícone da barra (`waveform.circle.fill` enquanto ouve).
     var onListeningChanged: ((Bool) -> Void)?
-    /// O histórico ganhou um item (para o menu).
-    var onHistoryChanged: (() -> Void)?
+    /// `isBusy` mudou (arquivo `ocupado` que o `atualizar.sh` lê). Só avisa mudanças.
+    var onBusyChanged: ((Bool) -> Void)?
+    private var reportedBusy = false
 
     private var session: DictationSession?
     private var sessionMode: DictationMode = .toggleUntilSilence
@@ -76,6 +77,8 @@ final class DictationController {
     private(set) var lastUse = Date()
     /// Mudanças de ajustes que esperam o ditado em andamento acabar.
     private var idleWork: [() -> Void] = []
+    /// Saindo: nada de troca de modelo ou carga depois disso (correria com o `atexit`).
+    private var shuttingDown = false
 
     private var base: IslandContent?
     private var notices: [(content: IslandContent, seconds: TimeInterval)] = []
@@ -105,6 +108,14 @@ final class DictationController {
     /// Ditado do atalho ou sessão de cliente: o modelo não descarrega e os ajustes esperam.
     var isBusy: Bool { isDictating || isClientBusy() }
 
+    /// Chamado em toda mudança de estado (começo, fim, colagem, cliente): avisa se `isBusy` virou.
+    private func reportBusy() {
+        let busy = isBusy
+        guard busy != reportedBusy else { return }
+        reportedBusy = busy
+        onBusyChanged?(busy)
+    }
+
     // MARK: - Ajustes ao vivo
 
     /// Roda já se não houver ditado; senão, assim que ele acabar. Ajustes nunca mudam
@@ -115,7 +126,8 @@ final class DictationController {
     }
 
     private func runIdleWorkIfIdle() {
-        guard !isBusy, !idleWork.isEmpty else { return }
+        reportBusy()
+        guard !shuttingDown, !isBusy, !idleWork.isEmpty else { return }
         let pending = idleWork
         idleWork.removeAll()
         pending.forEach { $0() }
@@ -169,6 +181,7 @@ final class DictationController {
         starting = true
         releasedWhileStarting = false
         sessionMode = mode
+        reportBusy()
     }
 
     func hotKeyReleased() {
@@ -193,6 +206,7 @@ final class DictationController {
     /// `applicationWillTerminate`: cancela o ditado e espera o Whisper terminar a conta
     /// em andamento antes do `atexit` liberar o modelo da GPU (senão: uso após liberar).
     func shutdown() {
+        prepareForShutdown()
         session?.cancel()
         endSession()
         let transcriber = transcriber
@@ -204,9 +218,17 @@ final class DictationController {
         _ = done.wait(timeout: .now() + 5)
     }
 
+    /// Primeiro passo da saída (antes de parar o servidor, que avisa "cliente terminou"):
+    /// descarta os ajustes pendentes e não roda mais nenhum.
+    func prepareForShutdown() {
+        shuttingDown = true
+        idleWork.removeAll()
+    }
+
     /// Carrega o modelo já na abertura (fica carregado enquanto o app está aberto), para o
     /// primeiro ditado não esperar 1–2 s de carga. Sem modelo instalado, não faz nada.
     func warmUp() async {
+        guard !shuttingDown else { return }
         let current = settings.settings
         guard models.isInstalled(current.model), models.isVADInstalled else { return }
         let started = ProcessInfo.processInfo.systemUptime
@@ -264,6 +286,8 @@ final class DictationController {
     /// roda os ajustes que esperavam.
     func clientSessionChanged(active: Bool) {
         lastUse = Date()
+        reportBusy()
+        onListeningChanged?(active) // ícone da barra cheio enquanto um app usa o microfone
         options.log?(active ? "cliente do serviço começou" : "cliente do serviço terminou")
         if !active { runIdleWorkIfIdle() }
     }
@@ -411,9 +435,9 @@ final class DictationController {
         render() // nada dito e nenhum problema: a ilha some sem inserir
         guard !text.isEmpty else { return }
         history.add(text)
-        onHistoryChanged?()
         guard options.insertText else { return }
         inserting += 1
+        reportBusy()
         let pressEnter = sessionPressEnter
         Task {
             let outcome = await inserter.insert(text, pressEnter: pressEnter)

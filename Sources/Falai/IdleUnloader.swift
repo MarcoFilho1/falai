@@ -30,11 +30,6 @@ final class IdleUnloader {
         self.timer = timer
     }
 
-    func stop() {
-        timer?.invalidate()
-        timer = nil
-    }
-
     private func check() {
         guard !checking else { return }
         checking = true

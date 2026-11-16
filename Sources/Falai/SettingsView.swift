@@ -27,19 +27,46 @@ final class SettingsModel: ObservableObject {
     var onChange: ((_ old: FalaiSettings, _ new: FalaiSettings) -> Void)?
     var onRecordingHotKey: ((Bool) -> Void)?
 
-    private let store: SettingsStore
+    /// "Abrir no login": o plist do LaunchAgent existe (relido em `reload`).
+    @Published private(set) var opensAtLogin = false
+    @Published private(set) var loginProblem: String?
+    /// Só o app instalado em `~/Library/Falai` liga o login (no build de desenvolvimento
+    /// o interruptor fica desligado e explica por quê).
+    let loginAvailable: Bool
 
-    init(store: SettingsStore, installer: ModelInstaller, reusableFolder: URL?) {
+    private let store: SettingsStore
+    private let loginItem: LoginItem
+
+    init(store: SettingsStore, installer: ModelInstaller, reusableFolder: URL?, loginItem: LoginItem, runningBundle: URL) {
         self.store = store
         self.installer = installer
         self.reusableFolder = reusableFolder
+        self.loginItem = loginItem
+        loginAvailable = loginItem.isAvailable(runningBundle: runningBundle)
         settings = store.settings
+        opensAtLogin = loginItem.isEnabled
     }
 
     /// Lê de novo do disco (a janela reabre com o que está salvo).
     func reload() {
         let saved = store.settings
         if saved != settings { settings = saved }
+        opensAtLogin = loginItem.isEnabled
+    }
+
+    var opensAtLoginBinding: Binding<Bool> {
+        Binding(get: { self.opensAtLogin }, set: { self.setOpensAtLogin($0) })
+    }
+
+    /// Grava ou apaga o item de login; o interruptor mostra o que ficou no disco.
+    private func setOpensAtLogin(_ enabled: Bool) {
+        do {
+            try loginItem.setEnabled(enabled)
+            loginProblem = nil
+        } catch {
+            loginProblem = error.localizedDescription
+        }
+        opensAtLogin = loginItem.isEnabled
     }
 
     // MARK: Modelo
@@ -129,6 +156,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            loginSection
             dictationSection
             modelSection
             vocabularySection
@@ -335,6 +363,27 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: Abertura
+
+    private var loginSection: some View {
+        Section {
+            Toggle(isOn: model.opensAtLoginBinding) {
+                Text("Abrir no login")
+                Text(model.loginAvailable
+                     ? "O Falaí abre sozinho quando você entra no Mac."
+                     : "Disponível no Falaí instalado com scripts/instalar.sh.")
+                if let problem = model.loginProblem {
+                    Label(problem, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .labelStyle(.titleAndIcon)
+                }
+            }
+            .disabled(!model.loginAvailable)
+        } header: {
+            Text("Abertura")
+        }
+    }
+
     private var trimmedWord: String { newWord.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isDuplicate: Bool { model.settings.vocabulary.contains(trimmedWord) }
     private var canAdd: Bool { !trimmedWord.isEmpty && !isDuplicate }
@@ -445,6 +494,9 @@ final class HostedWindow {
     private var window: NSWindow?
     private let title: String
     private let make: () -> AnyView
+    private var closeObserver: NSObjectProtocol?
+    /// A janela fechou (botão vermelho, ⌘W ou `close()`).
+    var onClose: (() -> Void)?
 
     init(title: String, make: @escaping () -> AnyView) {
         self.title = title
@@ -462,6 +514,11 @@ final class HostedWindow {
             window.isReleasedWhenClosed = false
             window.center()
             self.window = window
+            closeObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.onClose?() }
+            }
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

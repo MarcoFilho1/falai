@@ -4,7 +4,8 @@ import AVFoundation
 import FalaiCore
 import SwiftUI
 
-/// Primeira execução: microfone, acessibilidade e modelos. Abre sozinha se faltar algo.
+/// Primeira execução: microfone, acessibilidade e modelos. Abre sozinha se faltar o modelo,
+/// ou as permissões enquanto o usuário não escolheu "Fazer depois" (`FirstRunPolicy`).
 @MainActor
 final class FirstRunModel: ObservableObject {
     /// Pasta do benchmark com os modelos já baixados (só existe no Mac de desenvolvimento).
@@ -24,9 +25,6 @@ final class FirstRunModel: ObservableObject {
     var models: ModelStore { installer.store }
     private let reusableFolder: URL?
     private let settings: SettingsStore
-
-    /// Tudo pronto e o usuário clicou em "Começar".
-    var onFinished: (() -> Void)?
 
     private var timer: Timer?
 
@@ -48,11 +46,10 @@ final class FirstRunModel: ObservableObject {
 
     var isDownloading: Bool { installer.isRunning(model) }
 
-    /// Algo falta? (decide se a janela abre na abertura do app). Não pede nada ao sistema.
-    static func isNeeded(models: ModelStore, model: WhisperModel) -> Bool {
-        !models.isInstalled(model) || !models.isVADInstalled
-            || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
-            || !AXIsProcessTrusted()
+    /// Microfone e Acessibilidade liberados? (decide, com o modelo, se a janela abre
+    /// sozinha; ver `FirstRunPolicy`). Só consulta: não pede nada ao sistema.
+    static func permissionsGranted() -> Bool {
+        AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && AXIsProcessTrusted()
     }
 
     var allReady: Bool { microphone == .authorized && accessibility && modelsReady }
@@ -272,7 +269,6 @@ struct FirstRunView: View {
                     .keyboardShortcut(.cancelAction)
             }
             Button("Começar") {
-                model.onFinished?()
                 onClose()
             }
             .keyboardShortcut(.defaultAction)

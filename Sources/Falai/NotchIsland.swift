@@ -11,7 +11,7 @@ enum IslandContent: Equatable {
     case final(String)
     /// Algo deu errado (microfone, modelo, trecho que não transcreveu).
     case problem(String)
-    /// Aviso neutro, ex.: "Copiado — campo protegido".
+    /// Aviso neutro, ex.: "Copiado — entrada protegida ativa".
     case notice(String)
 }
 
