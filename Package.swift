@@ -21,6 +21,11 @@ let package = Package(
             dependencies: ["FalaiCore"],
             path: "Sources/Falai"
         ),
+        .executableTarget(
+            name: "falai-ouvir",
+            dependencies: ["FalaiCore"],
+            path: "Sources/falai-ouvir"
+        ),
         .testTarget(
             name: "FalaiCoreTests",
             dependencies: ["FalaiCore"],

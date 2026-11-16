@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let historyMenu = NSMenu()
     private var hotKey: GlobalHotKey?
     private var controller: DictationController?
+    private var server: SocketServer?
     private var history: History?
     private var settingsStore: SettingsStore?
     private var models: ModelStore?
@@ -26,7 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { controller?.shutdown() }
+        MainActor.assumeIsolated {
+            server?.stop() // cancela a sessão de um cliente e apaga o socket
+            controller?.shutdown()
+        }
     }
 
     @MainActor
@@ -38,13 +42,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let history = History(file: Paths.history, limit: settings.historySize)
         let transcriber = WhisperTranscriber(modelURL: models.url(for: settings.model), vadModelURL: models.vadURL)
         var options = DictationController.Options()
-        options.insertText = !launch.noInsert && launch.simulatedFile == nil
+        let qaFile = launch.simulatedFile ?? launch.serviceFile
+        options.insertText = !launch.noInsert && qaFile == nil
         options.preferNotchScreen = launch.preferNotchScreen
-        if launch.simulatedFile != nil {
+        options.clientAudioFile = launch.serviceFile
+        if qaFile != nil {
             options.grabEscape = false // QA nunca prende teclas
             options.timeTranscriptions = true
         }
-        if launch.simulatedFile != nil || launch.noInsert || launch.verbose {
+        if qaFile != nil || launch.noInsert || launch.verbose {
             options.log = { line in FileHandle.standardError.write(Data("falai: \(line)\n".utf8)) }
         }
         log = options.log
@@ -66,6 +72,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         unloader.start()
         idleUnloader = unloader
 
+        if launch.serviceFile != nil {
+            // QA do serviço: só o socket, com clientes ouvindo o arquivo; sem atalho,
+            // sem microfone, sem janelas.
+            startServer(controller: controller, log: options.log)
+            Task { await controller.warmUp() }
+            return
+        }
+
         if let file = launch.simulatedFile {
             // QA: um ditado do arquivo, sem atalho, sem microfone, sem inserir.
             controller.simulate(file: file)
@@ -78,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        startServer(controller: controller, log: options.log)
         Task { await controller.warmUp() }
         if !registerHotKey(settings.hotKey) {
             controller.showProblem("O atalho já é usado por outro app — troque em Ajustes")
@@ -85,6 +100,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if launch.openSettings { openSettings() }
         if launch.openFirstRun || FirstRunModel.isNeeded(models: models, model: settings.model) {
             openFirstRun()
+        }
+    }
+
+    /// Serviço de voz para outros apps do Mac (socket em Application Support). Se outro
+    /// Falaí já atende, este segue sem o serviço (o atalho continua funcionando).
+    @MainActor
+    private func startServer(controller: DictationController, log: ((String) -> Void)?) {
+        let server = SocketServer(path: Paths.socket, makeSession: { [weak controller] mode in
+            guard let controller else { throw ServiceError(ServiceErrorText.busy) }
+            return try await controller.makeClientSession(mode: mode)
+        }, isAppBusy: { [weak controller] in
+            controller?.isDictating ?? false
+        })
+        server.log = log
+        server.onBusyChanged = { [weak controller] active in controller?.clientSessionChanged(active: active) }
+        controller.isClientBusy = { [weak server] in server?.isBusy ?? false }
+        do {
+            try server.start()
+            self.server = server
+        } catch {
+            controller.isClientBusy = { false }
+            FileHandle.standardError.write(Data("falai: serviço de voz não iniciado: \(error.localizedDescription)\n".utf8))
         }
     }
 
@@ -264,6 +301,9 @@ struct LaunchOptions {
     var repeatAfter: TimeInterval?
     /// `--log`: linhas de diagnóstico no stderr (ex.: descarregamento do modelo).
     var verbose = false
+    /// `--servico-arquivo <wav>`: só QA. Liga só o serviço do socket; cada cliente ouve o
+    /// arquivo (no ritmo de um microfone) em vez do microfone. Sem atalho, sem inserir.
+    var serviceFile: URL?
 
     init(arguments: [String]) {
         var i = 1
@@ -271,6 +311,9 @@ struct LaunchOptions {
             switch arguments[i] {
             case "--simular-arquivo" where i + 1 < arguments.count:
                 simulatedFile = URL(fileURLWithPath: (arguments[i + 1] as NSString).expandingTildeInPath)
+                i += 1
+            case "--servico-arquivo" where i + 1 < arguments.count:
+                serviceFile = URL(fileURLWithPath: (arguments[i + 1] as NSString).expandingTildeInPath)
                 i += 1
             case "--tela-notch":
                 preferNotchScreen = true

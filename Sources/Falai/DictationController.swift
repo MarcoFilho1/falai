@@ -21,6 +21,9 @@ final class DictationController {
         var preferNotchScreen = false
         /// Linhas para o stderr (QA com `--simular-arquivo`).
         var log: ((String) -> Void)?
+        /// Só QA (`--servico-arquivo <wav>`): sessões de clientes do socket tocam este
+        /// arquivo em vez de abrir o microfone (nem pedem permissão).
+        var clientAudioFile: URL?
     }
 
     private enum Durations {
@@ -32,6 +35,7 @@ final class DictationController {
     private static let micDeniedMessage = "Libere o microfone em Ajustes do Sistema → Privacidade → Microfone"
     private static let micStalledMessage = "O microfone parou de mandar áudio"
     private static let missingModelMessage = "Baixe o modelo em Ajustes"
+    private static let micInUseMessage = "Microfone em uso por outro app"
     private static let escapeKey = HotKeySpec(keyCode: 53, carbonModifiers: 0) // kVK_Escape
 
     private let settings: SettingsStore
@@ -91,8 +95,15 @@ final class DictationController {
         island.preferNotchScreen = options.preferNotchScreen
     }
 
-    /// Ouvindo, transcrevendo, começando ou colando (a Tarefa 9 recusa clientes enquanto isso).
-    var isBusy: Bool { session != nil || starting || inserting > 0 }
+    /// Um cliente do socket está começando ou ouvindo (`SocketServer.isBusy`).
+    var isClientBusy: () -> Bool = { false }
+
+    /// Ditado do atalho: ouvindo, transcrevendo, começando ou colando. O serviço recusa
+    /// clientes enquanto isso.
+    var isDictating: Bool { session != nil || starting || inserting > 0 }
+
+    /// Ditado do atalho ou sessão de cliente: o modelo não descarrega e os ajustes esperam.
+    var isBusy: Bool { isDictating || isClientBusy() }
 
     // MARK: - Ajustes ao vivo
 
@@ -137,6 +148,11 @@ final class DictationController {
 
     func hotKeyPressed() {
         guard !starting else { return }
+        if session == nil, isClientBusy() {
+            // Um app cliente está com o microfone: o atalho não começa por cima.
+            showNotice(.notice(Self.micInUseMessage), seconds: Durations.notice)
+            return
+        }
         if let session {
             // Apertar de novo ouvindo = terminar (só no modo apertar-e-parar);
             // em `.finishing` ignora: nunca começa outra gravação por cima.
@@ -215,6 +231,41 @@ final class DictationController {
             await warmUp()
             await begin(source: source)
         }
+    }
+
+    // MARK: - Clientes do socket
+
+    /// Sessão para um cliente do serviço (`SocketServer`): mesmo transcritor (um modelo na
+    /// memória) e mesmo detector do atalho — nunca rodam juntos. Sem ilha, sem inserir,
+    /// sem histórico: os eventos vão só para o cliente.
+    ///
+    /// Permissão do microfone ainda não decidida: pede uma vez (o aviso do macOS aparece
+    /// em nome do Falaí, como no primeiro ditado pelo atalho) e segue conforme a resposta.
+    func makeClientSession(mode: DictationMode?) async throws -> DictationSession {
+        let current = settings.settings
+        guard models.isInstalled(current.model), models.isVADInstalled else {
+            throw ServiceError(ServiceErrorText.noModel)
+        }
+        let source: AudioSource
+        if let file = options.clientAudioFile {
+            source = PacedFileSource(url: file)
+        } else {
+            guard await microphoneAllowed() else { throw ServiceError(ServiceErrorText.noMicrophone) }
+            source = MicrophoneSource()
+        }
+        let detector = try self.detector ?? SileroDetector(modelURL: models.vadURL)
+        self.detector = detector
+        lastUse = Date()
+        return DictationSession(source: source, detector: detector, transcriber: sessionTranscriber,
+                                settings: current)
+    }
+
+    /// `SocketServer.onBusyChanged`: conta como uso (descarga do modelo) e, ao acabar,
+    /// roda os ajustes que esperavam.
+    func clientSessionChanged(active: Bool) {
+        lastUse = Date()
+        options.log?(active ? "cliente do serviço começou" : "cliente do serviço terminou")
+        if !active { runIdleWorkIfIdle() }
     }
 
     /// Aviso de problema vindo de fora (ex.: atalho já usado por outro app).
