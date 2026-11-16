@@ -13,14 +13,19 @@ no histórico**: o texto vai só para o cliente.
 - O socket existe enquanto o Falaí está aberto. Se a conexão falhar (`ENOENT` ou `ECONNREFUSED`), o Falaí está
   fechado: o cliente deve usar outro reconhecedor (o PoupAI cai para o da Apple).
 - Vários clientes podem ficar conectados; só um por vez usa o microfone.
+- Um Falaí só atende por vez: uma trava (`flock`) em `falai.lock`, ao lado do socket, impede dois de abrirem
+  juntos. Um socket velho (de um Falaí que morreu) só é apagado se ninguém responder nele.
+- No código do Falaí, `SocketServer.stop()` precisa ser chamado antes de soltar o servidor (o app faz isso ao
+  sair): ele cancela a sessão do cliente, fecha as conexões e apaga o socket.
 
 ## Formato
 
 - Uma mensagem JSON por linha, terminada em `\n`, em UTF-8. O campo `type` vem primeiro.
 - Campos desconhecidos são ignorados (espaço para opções futuras). `type` desconhecido, JSON inválido ou UTF-8
   inválido → `{"type":"error","message":"mensagem inválida"}`, e a conexão continua.
-- Linha com mais de 64 KB → `{"type":"error","message":"mensagem muito longa"}` e o Falaí fecha a conexão
-  (cancelando a sessão desse cliente, se houver).
+- Linha com mais de 64 KB → a sessão desse cliente, se houver, é cancelada na hora;
+  `{"type":"error","message":"mensagem muito longa"}` e o Falaí fecha a conexão (em até 1 s, mesmo que o cliente
+  não leia).
 - Linhas vazias e `\r\n` são aceitos.
 
 ## Cliente → Falaí
@@ -55,7 +60,8 @@ no histórico**: o texto vai só para o cliente.
   - Outros (microfone não abriu, por exemplo) chegam com uma frase em pt-BR.
 - **Depois de `listening`**: aviso; a sessão continua e o `final` ainda vem com o que deu para salvar. Exemplos:
   um trecho que não transcreveu, o microfone desconectado, `o microfone parou de mandar áudio` (o Falaí para de
-  ouvir sozinho depois de 3 s sem áudio e entrega o que já foi dito).
+  ouvir sozinho depois de 3 s sem áudio — 5 s antes do primeiro áudio, porque um microfone Bluetooth demora a
+  começar — e entrega o que já foi dito).
 
 Regra simples para o cliente: **uma sessão termina com `final`** (ou com o `cancel`/desconexão do próprio
 cliente); um `error` antes de `listening` quer dizer "não começou".

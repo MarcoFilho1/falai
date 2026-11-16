@@ -95,6 +95,10 @@ public final class SocketServer {
 
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
+    private var acceptSuspended = false
+    /// `flock` exclusivo em `<socket>.lock` enquanto o servidor vive: dois Falaís abertos
+    /// no mesmo instante não chegam os dois ao `bind`.
+    private var lockFD: Int32 = -1
     private var clients: [ServiceClient] = []
     /// Cliente com o microfone (começando ou com sessão).
     private var owner: ServiceClient?
@@ -105,7 +109,11 @@ public final class SocketServer {
 
     /// `makeSession` devolve uma sessão ainda não começada (o servidor chama `start`).
     /// Lance `ServiceError` com um texto de `ServiceErrorText` para recusar.
-    /// `stallTimeout`: microfone sem áudio por esse tempo → para de ouvir (o final vem).
+    /// `stallTimeout`: microfone sem áudio por esse tempo → para de ouvir (o final vem);
+    /// antes do primeiro áudio a folga é de pelo menos 5 s.
+    ///
+    /// Chame `stop()` antes de soltar o servidor: as fontes de despacho e uma sessão de
+    /// cliente em andamento não param sozinhas.
     public init(path: URL,
                 makeSession: @escaping @MainActor (DictationMode?) async throws -> DictationSession,
                 isAppBusy: @escaping @MainActor () -> Bool,
@@ -133,14 +141,21 @@ public final class SocketServer {
             throw StartError.failed(failure)
         }
 
+        let lock = try acquireLock()
+        var started = false
+        defer { if !started { close(lock) } }
+
         var info = stat()
         if lstat(path.path, &info) == 0 {
             guard info.st_mode & S_IFMT == S_IFSOCK else { throw StartError.notASocket }
-            if let probe = try? UnixSocket.connect(path: path.path) {
-                close(probe)
+            do {
+                close(try UnixSocket.connect(path: path.path))
                 throw StartError.alreadyRunning
+            } catch UnixSocket.Failure.system("connect", let code) where code == ECONNREFUSED || code == ENOENT {
+                unlink(path.path) // sobra de um Falaí que morreu: ninguém escuta
+            } catch let failure as UnixSocket.Failure {
+                throw StartError.failed(failure) // outro erro (ex.: sem permissão): não apaga nada
             }
-            unlink(path.path) // sobra de um Falaí que morreu
         }
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -167,6 +182,8 @@ public final class SocketServer {
             throw StartError.failed(.system("listen", code))
         }
         listenFD = fd
+        lockFD = lock
+        started = true
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.acceptClients() } }
         source.setCancelHandler { close(fd) }
@@ -175,13 +192,32 @@ public final class SocketServer {
         log?("serviço ouvindo em \(path.path)")
     }
 
+    /// Abre (0600) e trava `<socket sem extensão>.lock`. O arquivo fica; só a trava some
+    /// quando o descritor fecha (inclusive se o processo morrer).
+    private func acquireLock() throws -> Int32 {
+        let lockPath = path.deletingPathExtension().appendingPathExtension("lock").path
+        let fd = open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw StartError.failed(.system("open", errno)) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            let code = errno
+            close(fd)
+            if code == EWOULDBLOCK { throw StartError.alreadyRunning }
+            throw StartError.failed(.system("flock", code))
+        }
+        return fd
+    }
+
     /// Cancela a sessão de cliente, fecha as conexões e apaga o arquivo do socket.
     public func stop() {
         guard listenFD >= 0 else { return }
+        if acceptSuspended { acceptSource?.resume() } // suspensa não cancela
+        acceptSuspended = false
         acceptSource?.cancel()
         acceptSource = nil
         listenFD = -1
         unlink(path.path)
+        close(lockFD)
+        lockFD = -1
         for client in clients { disconnect(client, reason: "serviço parado") }
         clients.removeAll()
         release(owner)
@@ -192,7 +228,11 @@ public final class SocketServer {
     private func acceptClients() {
         while listenFD >= 0 {
             let fd = accept(listenFD, nil, nil)
-            guard fd >= 0 else { return } // EAGAIN: não há mais ninguém esperando
+            guard fd >= 0 else {
+                // Sem descritores livres: a fonte dispararia sem parar; espera 1 s.
+                if errno == EMFILE || errno == ENFILE { pauseAccepting() }
+                return // EAGAIN, EINTR, ECONNABORTED: a fonte avisa de novo se houver alguém
+            }
             _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
             _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
             var on: Int32 = 1
@@ -222,6 +262,20 @@ public final class SocketServer {
             clients.append(client)
             read.resume()
             log?("cliente \(client.id) conectou")
+        }
+    }
+
+    private func pauseAccepting() {
+        guard let source = acceptSource, !acceptSuspended else { return }
+        log?("sem descritores livres; aceitando de novo em 1 s")
+        source.suspend()
+        acceptSuspended = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.acceptSuspended, self.acceptSource === source else { return }
+                self.acceptSuspended = false
+                source.resume()
+            }
         }
     }
 
@@ -259,11 +313,24 @@ public final class SocketServer {
         return true
     }
 
-    /// Linha longa demais: avisa e fecha (a sessão do cliente, se houver, é cancelada).
+    /// Linha longa demais: a sessão do cliente é cancelada já (o microfone não espera o
+    /// cliente ler o aviso), avisa e fecha. Se o aviso não sair em 1 s, fecha assim mesmo.
     private func rejectOverlong(_ client: ServiceClient) -> Bool {
         client.inbox.removeAll()
+        if client.starting {
+            client.cancelledWhileStarting = true
+        } else if let session = client.session {
+            session.cancel()
+            endSession(client)
+        }
         send(.error(ServiceErrorText.lineTooLong), to: client)
         closeAfterFlush(client)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak client] in
+            MainActor.assumeIsolated {
+                guard let self, let client else { return }
+                self.disconnect(client, reason: "não leu o aviso de linha longa")
+            }
+        }
         return false
     }
 

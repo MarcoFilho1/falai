@@ -267,6 +267,24 @@ final class SocketServerTests {
         #expect(sessions.first?.state == .idle)
     }
 
+    @Test func overlongLineFromNonReaderCancelsPromptly() async throws {
+        // Muitos `level` por segundo enchem o socket de um cliente que nunca lê: o aviso
+        // de linha longa fica preso atrás deles, mas o microfone tem que fechar já.
+        defer { tearDown() }
+        let server = try makeServer {
+            DictationSession(source: QuickSource(seconds: 3_000, blockSeconds: 0.05),
+                             detector: ScriptedDetector([(true, 100_000)]), transcriber: RecordingTranscriber(),
+                             settings: .defaults, previewInterval: noPreview)
+        }
+        let c = try client()
+        c.send(.start(mode: .holdToTalk))
+        #expect(await waitUntil { server.isBusy && self.sessions.first?.state == .listening })
+        try await Task.sleep(for: .milliseconds(300)) // nunca chama pump(): não lê nada
+        c.sendRaw(Data(repeating: 0x61, count: SocketServer.maxLineBytes + 10))
+        #expect(await waitUntil(.milliseconds(800)) { !server.isBusy })
+        #expect(sessions.first?.state == .idle)
+    }
+
     @Test func silentClientDoesNotBlockOthers() async throws {
         defer { tearDown() }
         _ = try makeServer { self.speakingSession() }
@@ -352,6 +370,45 @@ final class SocketServerTests {
         // O primeiro continua atendendo.
         let probe = try UnixSocket.connect(path: socketURL.path)
         Darwin.close(probe)
+    }
+
+    @Test func lockHeldByAnotherInstanceRefuses() throws {
+        defer { tearDown() }
+        // Outro Falaí abrindo no mesmo instante: tem a trava, ainda sem socket.
+        let lock = open(dir.appendingPathComponent("f.lock").path, O_RDWR | O_CREAT, 0o600)
+        defer { Darwin.close(lock) }
+        #expect(flock(lock, LOCK_EX | LOCK_NB) == 0)
+        let server = SocketServer(path: socketURL, makeSession: { _ in self.endlessSession() }, isAppBusy: { false })
+        #expect(throws: SocketServer.StartError.alreadyRunning) { try server.start() }
+        #expect(!FileManager.default.fileExists(atPath: socketURL.path))
+    }
+
+    @Test func lockIsReleasedOnStop() throws {
+        defer { tearDown() }
+        let first = try makeServer { self.endlessSession() }
+        first.stop()
+        _ = try makeServer { self.endlessSession() }
+        let probe = try UnixSocket.connect(path: socketURL.path)
+        Darwin.close(probe)
+    }
+
+    @Test func unreachableSocketIsNotDeleted() throws {
+        defer { tearDown() }
+        // Socket sem permissão para conectar (EACCES): não é sobra comprovada, não apaga.
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var address = try UnixSocket.address(socketURL.path)
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        #expect(bound == 0)
+        Darwin.close(fd)
+        chmod(socketURL.path, 0)
+        let server = SocketServer(path: socketURL, makeSession: { _ in self.endlessSession() }, isAppBusy: { false })
+        #expect(throws: SocketServer.StartError.failed(.system("connect", EACCES))) { try server.start() }
+        #expect(FileManager.default.fileExists(atPath: socketURL.path))
+        // A trava foi solta: depois de arrumar a permissão, a sobra é trocada.
+        chmod(socketURL.path, 0o600)
+        _ = try makeServer { self.endlessSession() }
     }
 
     @Test func holdToTalkStopGivesFinal() async throws {
