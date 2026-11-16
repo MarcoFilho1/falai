@@ -88,7 +88,7 @@ Corte nas pausas (VAD) é obrigatório (anti-objetivo de perder trecho).
 
 - Ativação por **atalho global**. Padrão: **apertar uma vez e parar sozinho no silêncio**. Opção nos ajustes:
   **segurar para falar** (solta = termina).
-- **Bolinha flutuante** perto do cursor mostra as palavras se formando enquanto fala. **A janela em foco só
+- **Ilha no notch** (ver §7) mostra as palavras se formando enquanto fala. **A janela em foco só
   recebe o texto final**, de uma vez (nada de digitar/apagar rascunho dentro do outro app).
 - Depois de inserir: **por padrão só insere, não aperta Enter.** Opção nos ajustes: apertar Enter
   automaticamente.
@@ -123,8 +123,11 @@ Corte nas pausas (VAD) é obrigatório (anti-objetivo de perder trecho).
   área de transferência** logo depois. (Mais confiável com acentos e textos longos do que simular cada tecla;
   funciona em terminal, navegador e editores.) Se a janela em foco mudou durante a fala, insere onde o foco
   estiver no fim (é o comportamento esperado: "a janela em foco").
-- **Posição da bolinha:** perto do cursor de texto (Acessibilidade); se não der para descobrir, perto do mouse;
-  se nada, centro-baixo da tela.
+- **Onde aparece o texto ao vivo (decisão do Marco, 2026-11-16):** em vez de uma bolinha perto do cursor, uma
+  cápsula preta no estilo "ilha dinâmica" cresce a partir do notch do MacBook e mostra "Ouvindo…", as palavras
+  se formando (no máximo 2–3 linhas, as mais recentes) e o texto final; depois encolhe de volta. Em telas sem
+  notch (monitor externo), a mesma cápsula aparece como pílula no topo central da tela da janela em foco
+  (escolha do Claude). Aparece por cima de apps em tela cheia; com "Reduzir movimento", só aparece/some.
 - **Vocabulário:** lista editável de termos (padrão: PoupAI, PR, merge, branch, develop, commit, pull request,
   overlay, iFood, caixinha) passada ao Whisper como dica inicial. Idioma fixo pt.
 - **Memória:** modelo fica carregado enquanto o app está aberto; descarrega após 15 min sem uso e recarrega no
