@@ -10,7 +10,7 @@ struct SettingsTests {
         #expect(s.silenceBeforeSpeech == 6)
         #expect(s.pressEnter == false)
         #expect(s.model == .turbo)
-        #expect(s.unloadAfterMinutes == 15)
+        #expect(s.unloadAfterMinutes == 5)
         #expect(s.historySize == 20)
         #expect(s.vocabulary.first == "PoupAI")
     }
@@ -93,7 +93,7 @@ struct SettingsTests {
         #expect(s.pressEnter == true)
         #expect(s.model == .turbo)
         #expect(s.silenceToStop == 1.5)
-        #expect(s.unloadAfterMinutes == 15) // ausente = padrão, não "sempre carregado"
+        #expect(s.unloadAfterMinutes == 5) // ausente = padrão, não "sempre carregado"
     }
 
     @Test func alwaysLoadedSurvivesRoundTrip() throws {
@@ -147,5 +147,15 @@ struct CommandOnlyHotKeyTests {
         #expect(HotKeySpec(keyCode: 6, carbonModifiers: HotKeySpec.command | HotKeySpec.shift).problem == .commandOnly)
         #expect(HotKeySpec(keyCode: 2, carbonModifiers: HotKeySpec.command | HotKeySpec.option).problem == nil)
         #expect(HotKeySpec(keyCode: 2, carbonModifiers: HotKeySpec.command | HotKeySpec.control).problem == nil)
+    }
+}
+
+@Suite struct EconomyDefaultsTests {
+    @Test func previewEveryOneAndAHalfSeconds() {
+        #expect(DictationSession.defaultPreviewInterval == .milliseconds(1500))
+    }
+
+    @Test func unloadAfterFiveMinutesByDefault() {
+        #expect(FalaiSettings.defaults.unloadAfterMinutes == 5)
     }
 }

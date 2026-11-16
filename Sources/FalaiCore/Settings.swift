@@ -66,7 +66,7 @@ public struct FalaiSettings: Codable, Equatable {
     public var model: WhisperModel = .turbo
     public var vocabulary: [String] = ["PoupAI", "PR", "merge", "branch", "develop", "commit", "pull request", "overlay", "iFood", "caixinha"]
     /// `nil` = modelo sempre carregado.
-    public var unloadAfterMinutes: Int? = 15
+    public var unloadAfterMinutes: Int? = 5
     public var historySize = 20
 
     /// Faixa aceita para o silêncio que encerra o ditado depois de ter falado.

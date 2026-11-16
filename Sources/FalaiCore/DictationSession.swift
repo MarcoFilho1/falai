@@ -52,6 +52,8 @@ public final class DictationSession {
     private let detector: SpeechDetector
     private let transcriber: any Transcribing
     private let settings: FalaiSettings
+    /// Intervalo padrão da prévia na ilha: 1,5 s (equilíbrio entre texto ao vivo e uso da placa de vídeo).
+    public static let defaultPreviewInterval: Duration = .milliseconds(1500)
     private let previewInterval: Duration
     /// Teto de escuta nos dois modos: uma tecla solta que se perdeu (segurar) ou uma TV
     /// ao fundo que o VAD nunca ouve como silêncio (apertar e parar) não deixam o
@@ -64,7 +66,7 @@ public final class DictationSession {
     private var current: Utterance?
 
     public init(source: AudioSource, detector: SpeechDetector, transcriber: any Transcribing,
-                settings: FalaiSettings, previewInterval: Duration = .seconds(1),
+                settings: FalaiSettings, previewInterval: Duration = DictationSession.defaultPreviewInterval,
                 maxListening: Duration = .seconds(300), finishTimeout: Duration = .seconds(15)) {
         self.source = source
         self.detector = detector

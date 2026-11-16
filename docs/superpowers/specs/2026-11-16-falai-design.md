@@ -104,10 +104,10 @@ Corte nas pausas (VAD) é obrigatório (anti-objetivo de perder trecho).
 - **Motor:** whisper.cpp embutido como biblioteca (foi o que o benchmark mediu; Metal no M5). VAD Silero
   (`ggml-silero-v5.1.2`, 0,9 MB) para cortar nas pausas. Modelos em `~/Library/Application Support/Falai/`.
 - **Texto ao vivo com Whisper** (ele não é nativamente palavra-por-palavra): enquanto a pessoa fala, a cada
-  ~1 s retranscrever o trecho atual (desde a última pausa); trechos já fechados por pausa ficam fixos e não
+  ~1,5 s (era 1 s; Marco mudou em 2026-11-16 para gastar menos placa de vídeo) retranscrever o trecho atual (desde a última pausa); trechos já fechados por pausa ficam fixos e não
   mudam mais. **Texto final** = transcrição do áudio inteiro cortado nas pausas (pode corrigir a prévia). Se o
   final diferir da prévia, a ilha do notch mostra o final por ~1 s antes de sumir. Vale o que for medido: se o large
-  não acompanhar a cada 1 s, a prévia usa o intervalo que der.
+  não acompanhar no intervalo, a prévia usa o intervalo que der.
 - **Velocidade do texto final:** meta ≤ 1 s entre o fim do silêncio e o texto aparecer (turbo). Para isso o
   final **não** retranscreve tudo: cada trecho fechado por pausa é transcrito uma vez, já durante a fala, e fica
   fixo; no fim só falta o último trecho. (Retranscrever tudo levaria ~3–5 s em fala longa.) O large pode passar
@@ -130,7 +130,7 @@ Corte nas pausas (VAD) é obrigatório (anti-objetivo de perder trecho).
   (escolha do Claude). Aparece por cima de apps em tela cheia; com "Reduzir movimento", só aparece/some.
 - **Vocabulário:** lista editável de termos (padrão: PoupAI, PR, merge, branch, develop, commit, pull request,
   overlay, iFood, caixinha) passada ao Whisper como dica inicial. Idioma fixo pt.
-- **Memória:** modelo fica carregado enquanto o app está aberto; descarrega após 15 min sem uso e recarrega no
+- **Memória:** modelo fica carregado enquanto o app está aberto; descarrega após 5 min sem uso (era 15; Marco mudou em 2026-11-16 após medir o consumo) e recarrega no
   próximo atalho (~1–2 s a mais nessa vez). Ajustável ("sempre carregado").
 - **Histórico curto:** as últimas 20 transcrições no menu da barra, clicar = copiar. Serve para quando o texto
   caiu na janela errada. Guardado só no Mac. Nada de áudio é salvo.

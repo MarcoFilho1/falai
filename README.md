@@ -74,7 +74,7 @@ voltar a ela.
 ## Ajustes
 
 Atalho; modo (apertar e parar no silêncio ou segurar para falar); segundos de silêncio para parar; apertar Enter
-depois de inserir; modelo (Turbo ou Large); quando tirar o modelo da memória (padrão 15 min parado); vocabulário
+depois de inserir; modelo (Turbo ou Large); quando tirar o modelo da memória (padrão 5 min parado); vocabulário
 (nomes e siglas que o Whisper deve escrever do seu jeito); **Abrir no login**.
 
 "Abrir no login" grava ou apaga o item de login; vale a partir do próximo login (o Falaí aberto agora continua
