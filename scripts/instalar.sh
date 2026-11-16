@@ -31,6 +31,10 @@ fi
 
 echo "Instalar 1/3: parando o Falaí instalado"
 falai_parar
+# Um Falaí de desenvolvimento (build/Falai.app) aberto ficaria com o socket e o atalho.
+if [[ -z ${FALAI_NO_LAUNCHCTL:-} ]] && pgrep -f "/Falai.app/Contents/MacOS/Falai" >/dev/null 2>&1; then
+  echo "  aviso: há outro Falaí aberto (build de desenvolvimento?); feche-o pelo menu para o instalado assumir." >&2
+fi
 
 echo "Instalar 2/3: copiando para $FALAI_APP"
 mkdir -p "$FALAI_HOME"
@@ -70,7 +74,10 @@ if (( COM_LOGIN )); then
   plutil -lint -s "$FALAI_PLIST.novo"
   mv "$FALAI_PLIST.novo" "$FALAI_PLIST"
   falai_sessao launchctl enable "$FALAI_DOMAIN/$FALAI_LABEL"
-  falai_sessao launchctl bootstrap "$FALAI_DOMAIN" "$FALAI_PLIST"
+  if ! falai_sessao launchctl bootstrap "$FALAI_DOMAIN" "$FALAI_PLIST"; then
+    # Ainda carregado (o bootout falhou): reinicia o job que já está lá.
+    falai_sessao launchctl kickstart -k "$FALAI_DOMAIN/$FALAI_LABEL"
+  fi
   echo "Falaí instalado e aberto; abre sozinho no login ($FALAI_PLIST)."
 else
   falai_sessao open "$FALAI_APP"

@@ -156,10 +156,10 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            loginSection
             dictationSection
             modelSection
             vocabularySection
-            loginSection
         }
         .formStyle(.grouped)
         .frame(width: 500, height: 720)
