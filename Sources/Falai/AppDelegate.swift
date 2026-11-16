@@ -167,7 +167,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let model = FirstRunModel(installer: installer, settings: settingsStore,
                                   reusableFolder: FirstRunModel.benchmarkFolder)
-        model.onModelsReady = { [weak controller] in Task { await controller?.warmUp() } }
         let window = HostedWindow(title: "Bem-vindo ao Falaí") { [weak self] in
             AnyView(FirstRunView(model: model, onClose: { self?.firstRunWindow?.close() }))
         }

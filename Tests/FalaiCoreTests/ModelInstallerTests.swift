@@ -105,4 +105,26 @@ struct ModelInstallerTests {
         #expect(store.canReuse(.turbo, from: bench))
         #expect(store.canReuse(.large, from: bench) == false) // o large não está lá
     }
+
+    @Test func installFromFolderCopiesAndJoins() async throws {
+        let bench = dir.appendingPathComponent("bench2", isDirectory: true)
+        try FileManager.default.createDirectory(at: bench, withIntermediateDirectories: true)
+        for (name, size) in [(WhisperModel.turbo.rawValue, UInt64(101_000_000)), ("ggml-silero-vad.bin", 885_098)] {
+            let url = bench.appendingPathComponent(name)
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            let h = try FileHandle(forWritingTo: url)
+            try h.truncate(atOffset: size)
+            try h.close()
+        }
+        let installer = ModelInstaller(store: store)
+        var installed: [WhisperModel] = []
+        installer.onInstalled = { installed.append($0) }
+        let first = installer.install(.turbo, from: bench)
+        #expect(installer.phase(.turbo) == .copying)
+        #expect(installer.install(.turbo) == first) // um "Baixar" no meio junta-se à cópia
+        await first.value
+        #expect(installed == [.turbo])
+        #expect(store.isInstalled(.turbo) && store.isVADInstalled)
+        #expect(installer.phase(.turbo) == .idle)
+    }
 }

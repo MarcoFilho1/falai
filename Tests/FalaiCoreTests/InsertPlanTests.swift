@@ -17,4 +17,9 @@ struct InsertPlanTests {
     @Test func planNormalPastes() {
         #expect(InsertPlan.decide(text: "oi", secureInput: false, accessibilityTrusted: true) == .pasted)
     }
+
+    @Test func secureInputWinsOverMissingAccessibility() {
+        #expect(InsertPlan.decide(text: "senha?", secureInput: true, accessibilityTrusted: false)
+                == .copiedOnly(reason: "Copiado — campo protegido"))
+    }
 }

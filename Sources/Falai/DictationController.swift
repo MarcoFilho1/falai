@@ -394,7 +394,7 @@ final class DictationController {
     }
 
     private func startWatchdog() {
-        watchdog = AudioWatchdog(timeout: 3, startedAt: ProcessInfo.processInfo.systemUptime)
+        watchdog = AudioWatchdog(timeout: 3, firstAudioTimeout: 5, startedAt: ProcessInfo.processInfo.systemUptime)
         ticker?.invalidate()
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -408,11 +408,12 @@ final class DictationController {
         switch session.state {
         case .listening:
             if let watchdog, watchdog.isStalled(at: ProcessInfo.processInfo.systemUptime) {
-                options.log?("vigia: 3 s sem áudio, cancelando")
-                session.cancel()
-                endSession()
-                base = nil
-                showNotice(.problem(Self.micStalledMessage), seconds: Durations.problem)
+                // O que já foi dito ainda vira texto: para de ouvir (não cancela) e o aviso
+                // aparece depois do final, como as outras falhas da sessão.
+                options.log?("vigia: microfone sem áudio, terminando com o que já foi dito")
+                if !sessionFailures.contains(Self.micStalledMessage) { sessionFailures.append(Self.micStalledMessage) }
+                self.watchdog = nil // uma vez só
+                stopListening()
             }
         case .finishing:
             enterFinishingIfNeeded()
@@ -427,6 +428,7 @@ final class DictationController {
         shownFinishing = true
         finishingAt = ProcessInfo.processInfo.systemUptime
         watchdog = nil
+        escape = nil // parou de ouvir: o Esc volta aos outros apps e não descarta o texto
         onListeningChanged?(false)
         base = .finishing(text: lastPartial)
         render()

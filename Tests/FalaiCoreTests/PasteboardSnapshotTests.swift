@@ -71,4 +71,44 @@ struct PasteboardSnapshotTests {
         #expect(snap.restore(to: pb, ifUnchangedSince: ours) == true)
         #expect(pb.string(forType: .string) == "antes")
     }
+
+    // MARK: - Nossa escrita: só neste Mac e marcada como passageira
+
+    private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+    private static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+
+    @Test func dictationWriteIsMarkedTransient() {
+        let pb = makePasteboard()
+        defer { pb.releaseGlobally() }
+        let ours = DictationPasteboard.write("ditado", to: pb, concealed: false)
+        #expect(ours == pb.changeCount)
+        #expect(pb.string(forType: .string) == "ditado")
+        let types = pb.pasteboardItems?.first?.types ?? []
+        #expect(types.contains(Self.transient))
+        #expect(!types.contains(Self.concealed))
+    }
+
+    @Test func secureFieldCopyIsAlsoConcealed() {
+        let pb = makePasteboard()
+        defer { pb.releaseGlobally() }
+        DictationPasteboard.write("ditado", to: pb, concealed: true)
+        let types = pb.pasteboardItems?.first?.types ?? []
+        #expect(types.contains(Self.transient))
+        #expect(types.contains(Self.concealed))
+        #expect(pb.string(forType: .string) == "ditado") // continua dando para colar
+    }
+
+    @Test func restoredUserContentHasNoMarkers() {
+        let pb = makePasteboard()
+        defer { pb.releaseGlobally() }
+        pb.clearContents()
+        pb.setString("do usuário", forType: .string)
+        let snap = PasteboardSnapshot.capture(pb)
+        let ours = DictationPasteboard.write("ditado", to: pb, concealed: false)
+        #expect(snap.restore(to: pb, ifUnchangedSince: ours))
+        let types = pb.pasteboardItems?.first?.types ?? []
+        #expect(pb.string(forType: .string) == "do usuário")
+        #expect(!types.contains(Self.transient))
+        #expect(!types.contains(Self.concealed))
+    }
 }

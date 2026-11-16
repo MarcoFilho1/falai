@@ -67,22 +67,13 @@ final class SettingsModel: ObservableObject {
         return models.canReuse(model, from: reusableFolder)
     }
 
+    /// Copia do Mac pelo instalador do app; o fim chega por `modelInstalled`, a falha pela fase.
     func reuse(_ model: WhisperModel) {
         guard let reusableFolder else { return }
-        reuseFailure = nil
-        _ = try? models.linkExisting(from: reusableFolder)
-        if models.isInstalled(model), models.isVADInstalled {
-            finishInstall(model)
-        } else {
-            reuseFailure = "Não deu para usar os arquivos do Mac. Use “Baixar”."
-        }
+        installer.install(model, from: reusableFolder)
     }
 
-    /// Erro de "usar o que já está no Mac" (o do download vem do `installer`).
-    @Published var reuseFailure: String?
-
     func download(_ model: WhisperModel) {
-        reuseFailure = nil
         installer.install(model)
     }
 
@@ -268,6 +259,13 @@ struct SettingsView: View {
                 Text("Baixando o \(missing.displayName)")
                 Text("\(size). Pode fechar esta janela; o \(model.settings.model.displayName) vale até terminar.")
             }
+        case .copying:
+            LabeledContent {
+                ProgressView().controlSize(.small)
+            } label: {
+                Text("Copiando o \(missing.displayName)…")
+                Text("No mesmo disco é instantâneo e não ocupa espaço extra.")
+            }
         case .idle, .failed:
             LabeledContent {
                 HStack {
@@ -280,8 +278,6 @@ struct SettingsView: View {
                 Text("O \(missing.displayName) ainda não está neste Mac")
                 if case .failed(let message) = installer.phase(missing) {
                     Text(message).foregroundStyle(.red)
-                } else if let failure = model.reuseFailure {
-                    Text(failure).foregroundStyle(.red)
                 } else {
                     Text("Download de \(size). Até terminar, o \(model.settings.model.displayName) continua valendo.")
                 }

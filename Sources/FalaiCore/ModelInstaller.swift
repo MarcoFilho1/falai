@@ -13,6 +13,8 @@ public final class ModelInstaller: ObservableObject {
         case idle
         /// 0…1.
         case running(Double)
+        /// Copiando de uma pasta do Mac (no APFS é instantâneo; noutro disco demora).
+        case copying
         case failed(String)
     }
 
@@ -61,6 +63,30 @@ public final class ModelInstaller: ObservableObject {
                 self.finish(model, id: id, phase: .idle)
             } catch {
                 self.finish(model, id: id, phase: .failed(Self.describe(error)))
+            }
+        }
+        tasks[model] = (id, task)
+        return task
+    }
+
+    /// Instala `model` copiando de uma pasta do Mac, ou junta-se ao que já está em andamento
+    /// (cópia ou download): nunca dois escritores no mesmo arquivo.
+    @discardableResult
+    public func install(_ model: WhisperModel, from folder: URL) -> Task<Void, Never> {
+        if let running = tasks[model] { return running.task }
+        let id = UUID()
+        phases[model] = .copying
+        let store = store
+        let task = Task { [weak self] in
+            do {
+                try await store.copyExisting(model, from: folder)
+                try Task.checkCancellation()
+                guard let self, self.finish(model, id: id, phase: .idle) else { return }
+                self.onInstalled?(model)
+            } catch is CancellationError {
+                self?.finish(model, id: id, phase: .idle)
+            } catch {
+                self?.finish(model, id: id, phase: .failed("Não deu para copiar o modelo do Mac. Tente baixar."))
             }
         }
         tasks[model] = (id, task)

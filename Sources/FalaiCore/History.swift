@@ -37,6 +37,8 @@ public final class History {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(entries).write(to: file, options: [.atomic])
+            // Só o usuário lê o que ele ditou.
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         } catch {
             // Histórico é conveniência: falha ao gravar não interrompe o ditado.
         }

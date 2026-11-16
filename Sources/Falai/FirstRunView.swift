@@ -14,7 +14,6 @@ final class FirstRunModel: ObservableObject {
     @Published private(set) var microphone: AVAuthorizationStatus = .notDetermined
     @Published private(set) var accessibility = false
     @Published private(set) var modelsReady = false
-    @Published var linkFailure: String?
     /// Já clicou em "Abrir Ajustes" da Acessibilidade (muda a explicação para "esperando").
     @Published private(set) var askedAccessibility = false
     /// O modelo e o atalho dos ajustes atuais (relidos em `refresh`, a janela é reaproveitada).
@@ -28,8 +27,6 @@ final class FirstRunModel: ObservableObject {
 
     /// Tudo pronto e o usuário clicou em "Começar".
     var onFinished: (() -> Void)?
-    /// "Usar o que já está no Mac" deixou o modelo pronto (o app carrega o modelo).
-    var onModelsReady: (() -> Void)?
 
     private var timer: Timer?
 
@@ -107,21 +104,14 @@ final class FirstRunModel: ObservableObject {
         open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
     }
 
+    /// Copia do Mac pelo instalador do app (o fim chega por `onInstalled`, como o download).
     func reuseExisting() {
         guard let reusableFolder else { return }
-        linkFailure = nil
-        _ = try? models.linkExisting(from: reusableFolder)
-        refresh()
-        if modelsReady {
-            onModelsReady?()
-        } else {
-            linkFailure = "Não deu para usar os arquivos do Mac. Tente baixar."
-        }
+        installer.install(model, from: reusableFolder)
     }
 
     /// Junta-se ao download do modelo se ele já estiver baixando (ex.: pelos Ajustes).
     func download() {
-        linkFailure = nil
         installer.install(model)
     }
 
@@ -232,6 +222,8 @@ struct FirstRunView: View {
                             .frame(width: 34, alignment: .trailing)
                         Button("Cancelar") { model.cancelDownload() }
                     }
+                case .copying:
+                    ProgressView().controlSize(.small)
                 case .idle, .failed:
                     if model.canReuse {
                         Button("Usar o que já está no Mac") { model.reuseExisting() }
@@ -246,10 +238,10 @@ struct FirstRunView: View {
     private var modelsDetail: String {
         if model.modelsReady { return "\(model.model.displayName) instalado." }
         if case .failed(let message) = installer.phase(model.model) { return message }
-        if let failure = model.linkFailure { return failure }
         let size = gigabytes(model.model)
+        if installer.phase(model.model) == .copying { return "Copiando o \(model.model.displayName)…" }
         if model.isDownloading { return "Baixando o \(model.model.displayName) (\(size)). Pode levar alguns minutos." }
-        if model.canReuse { return "O \(model.model.displayName) já está neste Mac. O Falaí usa o arquivo, sem copiar." }
+        if model.canReuse { return "O \(model.model.displayName) já está neste Mac. O Falaí copia; no mesmo disco, sem ocupar espaço extra." }
         return "Download único de \(size); depois tudo funciona sem internet."
     }
 
@@ -265,7 +257,7 @@ struct FirstRunView: View {
                 }
                 .foregroundStyle(.secondary)
                 .accessibilityElement(children: .combine)
-            } else if model.isDownloading {
+            } else if model.isDownloading, installer.phase(model.model) != .copying {
                 Text("O download continua com a janela fechada; avisamos quando terminar.")
                     .font(.callout)
                     .foregroundStyle(.secondary)

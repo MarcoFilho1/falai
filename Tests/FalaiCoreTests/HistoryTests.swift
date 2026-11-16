@@ -54,6 +54,16 @@ struct HistoryTests {
     }
 }
 
+struct HistoryPermissionTests {
+    @Test func historyFileIsPrivate() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("falai-history-\(UUID().uuidString)").appendingPathComponent("history.json")
+        History(file: file, limit: 20).add("só meu")
+        let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
+}
+
 struct AudioWatchdogTests {
     @Test func quietBeforeTimeout() {
         let dog = AudioWatchdog(timeout: 3, startedAt: 100)
@@ -70,6 +80,20 @@ struct AudioWatchdogTests {
         dog.audioArrived(at: 102)
         #expect(!dog.isStalled(at: 104.5))
         #expect(dog.isStalled(at: 105.1))
+    }
+
+    @Test func longerGraceBeforeFirstAudio() {
+        // Microfone Bluetooth trocando de perfil demora para mandar o primeiro bloco.
+        let dog = AudioWatchdog(timeout: 3, firstAudioTimeout: 5, startedAt: 100)
+        #expect(!dog.isStalled(at: 104.9))
+        #expect(dog.isStalled(at: 105))
+    }
+
+    @Test func shortTimeoutOnceAudioStarted() {
+        var dog = AudioWatchdog(timeout: 3, firstAudioTimeout: 5, startedAt: 100)
+        dog.audioArrived(at: 100.5)
+        #expect(!dog.isStalled(at: 103.4))
+        #expect(dog.isStalled(at: 103.5))
     }
 
     @Test func oldTimestampDoesNotRewind() {

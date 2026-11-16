@@ -43,30 +43,61 @@ public struct ModelStore {
         try await fetch(vadRemote, to: vadURL, progress: { _ in })
     }
 
-    /// Modelos que já existem em outra pasta (ex.: o benchmark): cria links simbólicos
-    /// em `directory` em vez de copiar 1,6–3 GB. Liga o turbo, o large (se houver) e o
-    /// VAD (`ggml-silero-v5.1.2.bin` ou `ggml-silero-vad.bin`). Não mexe no que já está
-    /// instalado. Devolve quantos links criou.
+    /// Copia `model` (e o VAD, se faltar) de outra pasta (ex.: o benchmark). No APFS a
+    /// cópia é um clone: instantânea e sem espaço extra; noutro disco é uma cópia de verdade.
+    /// Copia, não liga: um link para a Mesa pediria permissão ao abrir no login, o iCloud
+    /// pode tirar o arquivo do disco e renomear a pasta quebraria o ditado.
+    ///
+    /// Origem que é link vira cópia do alvo. Destino que já é arquivo de verdade fica;
+    /// destino que é link (funcionando ou quebrado) é trocado por uma cópia. Roda fora do
+    /// main actor. Devolve quantos arquivos copiou.
     @discardableResult
-    public func linkExisting(from source: URL) throws -> Int {
+    public func copyExisting(_ model: WhisperModel, from source: URL) async throws -> Int {
         let fm = FileManager.default
+        let modelSource = source.appendingPathComponent(model.rawValue)
+        guard ModelStore(directory: source).isInstalled(model) else { throw ModelStoreError.missingInSource }
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        var pairs: [(URL, URL, Bool)] = WhisperModel.allCases.map {
-            (source.appendingPathComponent($0.rawValue), url(for: $0), isInstalled($0))
-        }
-        if let vad = Self.reusableVAD(in: source) {
-            pairs.append((vad, vadURL, isVADInstalled))
-        }
-        var linked = 0
-        for (from, to, installed) in pairs where !installed && size(of: from) > 0 {
-            // Um link quebrado ou um arquivo pequeno demais no lugar: troca pelo link.
-            if (try? fm.destinationOfSymbolicLink(atPath: to.path)) != nil || fm.fileExists(atPath: to.path) {
-                try fm.removeItem(at: to)
+        var copies: [(URL, URL)] = []
+        if !isRealFile(url(for: model)) || !isInstalled(model) { copies.append((modelSource, url(for: model))) }
+        if !isRealFile(vadURL) || !isVADInstalled {
+            guard let vad = Self.reusableVAD(in: source) else {
+                if !isVADInstalled { throw ModelStoreError.missingInSource }
+                return try copyAll(copies)
             }
-            try fm.createSymbolicLink(at: to, withDestinationURL: from.resolvingSymlinksInPath())
-            linked += 1
+            copies.append((vad, vadURL))
         }
-        return linked
+        return try copyAll(copies)
+    }
+
+    private func copyAll(_ copies: [(URL, URL)]) throws -> Int {
+        for (from, to) in copies {
+            try Task.checkCancellation()
+            try copyFile(from: from, to: to)
+        }
+        return copies.count
+    }
+
+    /// Copia para `<destino>.partial` e só então troca o destino (nunca fica pela metade).
+    private func copyFile(from: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        let partial = destination.appendingPathExtension("partial")
+        try? fm.removeItem(at: partial)
+        do {
+            try fm.copyItem(at: from.resolvingSymlinksInPath(), to: partial)
+            if isSymlink(destination) || fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+            try fm.moveItem(at: partial, to: destination)
+        } catch {
+            try? fm.removeItem(at: partial)
+            throw error
+        }
+    }
+
+    private func isSymlink(_ url: URL) -> Bool {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
+    }
+
+    private func isRealFile(_ url: URL) -> Bool {
+        !isSymlink(url) && FileManager.default.fileExists(atPath: url.path)
     }
 
     /// O VAD de uma pasta de modelos (nome do whisper.cpp ou o do benchmark).
@@ -76,7 +107,7 @@ public struct ModelStore {
             .first { probe.size(of: $0) > Self.minVADBytes }
     }
 
-    /// `linkExisting(from:)` deixaria `model` pronto para usar? (o modelo está lá, e o VAD
+    /// `copyExisting(_:from:)` deixaria `model` pronto para usar? (o modelo está lá, e o VAD
     /// está lá ou já instalado aqui).
     public func canReuse(_ model: WhisperModel, from source: URL) -> Bool {
         ModelStore(directory: source).isInstalled(model) && (isVADInstalled || Self.reusableVAD(in: source) != nil)
@@ -131,6 +162,8 @@ public struct ModelStore {
 
 public enum ModelStoreError: Error, Equatable {
     case badStatus(Int)
+    /// A pasta de origem não tem o modelo (ou o VAD) pedido.
+    case missingInSource
 }
 
 /// Ponte entre o delegate do URLSession e async/await, com progresso.

@@ -25,23 +25,22 @@ final class TextInserter {
     }
 
     private func perform(_ text: String, pressEnter: Bool) async -> InsertOutcome {
+        let secureInput = IsSecureEventInputEnabled()
         let outcome = InsertPlan.decide(
             text: text,
-            secureInput: IsSecureEventInputEnabled(),
+            secureInput: secureInput,
             accessibilityTrusted: AXIsProcessTrusted())
 
         switch outcome {
         case .skippedEmpty:
             return outcome
         case .copiedOnly:
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            // Fica para a pessoa colar; em campo protegido, marcado também como senha.
+            DictationPasteboard.write(text, to: pasteboard, concealed: secureInput)
             return outcome
         case .pasted:
             let snapshot = PasteboardSnapshot.capture(pasteboard)
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
-            let ours = pasteboard.changeCount
+            let ours = DictationPasteboard.write(text, to: pasteboard, concealed: false)
             post(key: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
             try? await Task.sleep(nanoseconds: 150_000_000)
             if pressEnter { post(key: CGKeyCode(kVK_Return), flags: []) }

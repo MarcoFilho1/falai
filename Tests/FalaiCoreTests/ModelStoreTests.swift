@@ -63,45 +63,60 @@ struct ModelStoreTests {
         #expect(store.vadURL.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL)
     }
 
-    // MARK: - Reaproveitar modelos que já estão no Mac
+    // MARK: - Reaproveitar modelos que já estão no Mac (cópia; no APFS, clone)
 
-    @Test func linkExistingCreatesSymlinksWithoutCopying() throws {
-        let source = dir.appendingPathComponent("benchmark", isDirectory: true)
-        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        try makeFile(source.appendingPathComponent(WhisperModel.turbo.rawValue), size: 101_000_000)
-        try makeFile(source.appendingPathComponent("ggml-silero-vad.bin"), size: 885_098) // nome do benchmark
-        let store = ModelStore(directory: dir.appendingPathComponent("models", isDirectory: true))
-        #expect(ModelStore.reusableFolder(source) == source)
-
-        #expect(try store.linkExisting(from: source) == 2)
-        #expect(store.isInstalled(.turbo))
-        #expect(store.isVADInstalled)
-        #expect(store.isInstalled(.large) == false) // não existe na origem: nada de link quebrado
-        let fm = FileManager.default
-        #expect(try fm.destinationOfSymbolicLink(atPath: store.url(for: .turbo).path).hasSuffix(WhisperModel.turbo.rawValue))
-        #expect(fm.fileExists(atPath: store.url(for: .large).path) == false)
-        // De novo: o que já está instalado fica como está.
-        #expect(try store.linkExisting(from: source) == 0)
+    private func isSymlink(_ url: URL) -> Bool {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
     }
 
-    @Test func linkExistingReplacesBrokenLinkButKeepsWorkingInstall() throws {
+    private func benchmark() throws -> URL {
         let source = dir.appendingPathComponent("benchmark", isDirectory: true)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try makeFile(source.appendingPathComponent(WhisperModel.turbo.rawValue), size: 101_000_000)
-        try makeFile(source.appendingPathComponent(ModelStore.vadFileName), size: 885_098)
+        try makeFile(source.appendingPathComponent(WhisperModel.large.rawValue), size: 102_000_000)
+        // Como no benchmark: o VAD com o nome do whisper.cpp é um link para outro nome.
+        try makeFile(source.appendingPathComponent("ggml-silero-vad.bin"), size: 885_098)
+        try FileManager.default.createSymbolicLink(at: source.appendingPathComponent(ModelStore.vadFileName),
+                                                   withDestinationURL: source.appendingPathComponent("ggml-silero-vad.bin"))
+        return source
+    }
+
+    @Test func copyExistingCopiesRealFilesNotLinks() async throws {
+        let source = try benchmark()
+        let store = ModelStore(directory: dir.appendingPathComponent("models", isDirectory: true))
+        #expect(try await store.copyExisting(.turbo, from: source) == 2)
+        #expect(store.isInstalled(.turbo))
+        #expect(store.isVADInstalled)
+        #expect(!isSymlink(store.url(for: .turbo)))
+        #expect(!isSymlink(store.vadURL)) // origem era link: copia o alvo, não o link
+        #expect(store.isInstalled(.large) == false) // só o modelo pedido
+        #expect(FileManager.default.fileExists(atPath: store.url(for: .turbo).appendingPathExtension("partial").path) == false)
+        // De novo: o que já é arquivo de verdade fica como está.
+        #expect(try await store.copyExisting(.turbo, from: source) == 0)
+    }
+
+    @Test func copyExistingReplacesSymlinkAtDestination() async throws {
+        let source = try benchmark()
         let models = dir.appendingPathComponent("models", isDirectory: true)
         try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
         let store = ModelStore(directory: models)
-        // Link quebrado no lugar do turbo; VAD já instalado de verdade (outro alvo).
+        // Instalação antiga por link (funciona) e um link quebrado no lugar do VAD.
         try FileManager.default.createSymbolicLink(at: store.url(for: .turbo),
-                                                   withDestinationURL: dir.appendingPathComponent("sumiu.bin"))
-        let ownVAD = dir.appendingPathComponent("meu-vad.bin")
-        try makeFile(ownVAD, size: 600_000)
-        try FileManager.default.createSymbolicLink(at: store.vadURL, withDestinationURL: ownVAD)
+                                                   withDestinationURL: source.appendingPathComponent(WhisperModel.turbo.rawValue))
+        try FileManager.default.createSymbolicLink(at: store.vadURL, withDestinationURL: dir.appendingPathComponent("sumiu.bin"))
+        #expect(try await store.copyExisting(.turbo, from: source) == 2)
+        #expect(!isSymlink(store.url(for: .turbo)))
+        #expect(!isSymlink(store.vadURL))
+        #expect(store.isInstalled(.turbo) && store.isVADInstalled)
+        // A origem continua lá (só copiou).
+        #expect(FileManager.default.fileExists(atPath: source.appendingPathComponent(WhisperModel.turbo.rawValue).path))
+    }
 
-        #expect(try store.linkExisting(from: source) == 1)
-        #expect(store.isInstalled(.turbo))
-        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: store.vadURL.path) == ownVAD.path)
+    @Test func copyExistingFailsWhenModelMissingInSource() async throws {
+        let source = dir.appendingPathComponent("vazio", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let store = ModelStore(directory: dir.appendingPathComponent("models", isDirectory: true))
+        await #expect(throws: ModelStoreError.self) { try await store.copyExisting(.large, from: source) }
     }
 
     @Test func folderWithoutTurboIsNotReusable() {
