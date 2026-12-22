@@ -23,7 +23,7 @@ Sucesso = Marco passa a ditar prompts para o Claude no dia a dia porque é mais 
 - Transcrição 100% local, grátis, sem internet e sem API paga.
 - Precisão é o critério nº 1 (ver benchmark, §5). Português do Brasil com termos técnicos em inglês
   ("merge", "branch main", "pull request", "PoupAI").
-- Ver as palavras se formando enquanto fala, numa bolinha flutuante.
+- Ver as palavras se formando enquanto fala, na ilha do notch (antes: "bolinha flutuante"; ver a decisão de 2026-11-16 na seção 7).
 - Plugável: outros apps pedem "escuta e me manda o texto" e recebem texto parcial e final.
 
 **Não-objetivos**
@@ -88,7 +88,7 @@ Corte nas pausas (VAD) é obrigatório (anti-objetivo de perder trecho).
 
 - Ativação por **atalho global**. Padrão: **apertar uma vez e parar sozinho no silêncio**. Opção nos ajustes:
   **segurar para falar** (solta = termina).
-- **Bolinha flutuante** perto do cursor mostra as palavras se formando enquanto fala. **A janela em foco só
+- **Ilha no notch** (ver §7) mostra as palavras se formando enquanto fala. **A janela em foco só
   recebe o texto final**, de uma vez (nada de digitar/apagar rascunho dentro do outro app).
 - Depois de inserir: **por padrão só insere, não aperta Enter.** Opção nos ajustes: apertar Enter
   automaticamente.
@@ -104,10 +104,10 @@ Corte nas pausas (VAD) é obrigatório (anti-objetivo de perder trecho).
 - **Motor:** whisper.cpp embutido como biblioteca (foi o que o benchmark mediu; Metal no M5). VAD Silero
   (`ggml-silero-v5.1.2`, 0,9 MB) para cortar nas pausas. Modelos em `~/Library/Application Support/Falai/`.
 - **Texto ao vivo com Whisper** (ele não é nativamente palavra-por-palavra): enquanto a pessoa fala, a cada
-  ~1 s retranscrever o trecho atual (desde a última pausa); trechos já fechados por pausa ficam fixos e não
+  ~1,5 s (era 1 s; Marco mudou em 2026-11-16 para gastar menos placa de vídeo) retranscrever o trecho atual (desde a última pausa); trechos já fechados por pausa ficam fixos e não
   mudam mais. **Texto final** = transcrição do áudio inteiro cortado nas pausas (pode corrigir a prévia). Se o
-  final diferir da prévia, a bolinha mostra o final por ~1 s antes de sumir. Vale o que for medido: se o large
-  não acompanhar a cada 1 s, a prévia usa o intervalo que der.
+  final diferir da prévia, a ilha do notch mostra o final por ~1 s antes de sumir. Vale o que for medido: se o large
+  não acompanhar no intervalo, a prévia usa o intervalo que der.
 - **Velocidade do texto final:** meta ≤ 1 s entre o fim do silêncio e o texto aparecer (turbo). Para isso o
   final **não** retranscreve tudo: cada trecho fechado por pausa é transcrito uma vez, já durante a fala, e fica
   fixo; no fim só falta o último trecho. (Retranscrever tudo levaria ~3–5 s em fala longa.) O large pode passar
@@ -123,11 +123,14 @@ Corte nas pausas (VAD) é obrigatório (anti-objetivo de perder trecho).
   área de transferência** logo depois. (Mais confiável com acentos e textos longos do que simular cada tecla;
   funciona em terminal, navegador e editores.) Se a janela em foco mudou durante a fala, insere onde o foco
   estiver no fim (é o comportamento esperado: "a janela em foco").
-- **Posição da bolinha:** perto do cursor de texto (Acessibilidade); se não der para descobrir, perto do mouse;
-  se nada, centro-baixo da tela.
+- **Onde aparece o texto ao vivo (decisão do Marco, 2026-11-16):** em vez de uma bolinha perto do cursor, uma
+  cápsula preta no estilo "ilha dinâmica" cresce a partir do notch do MacBook e mostra "Ouvindo…", as palavras
+  se formando (no máximo 2–3 linhas, as mais recentes) e o texto final; depois encolhe de volta. Em telas sem
+  notch (monitor externo), a mesma cápsula aparece como pílula no topo central da tela da janela em foco
+  (escolha do Claude). Aparece por cima de apps em tela cheia; com "Reduzir movimento", só aparece/some.
 - **Vocabulário:** lista editável de termos (padrão: PoupAI, PR, merge, branch, develop, commit, pull request,
   overlay, iFood, caixinha) passada ao Whisper como dica inicial. Idioma fixo pt.
-- **Memória:** modelo fica carregado enquanto o app está aberto; descarrega após 15 min sem uso e recarrega no
+- **Memória:** modelo fica carregado enquanto o app está aberto; descarrega após 5 min sem uso (era 15; Marco mudou em 2026-11-16 após medir o consumo) e recarrega no
   próximo atalho (~1–2 s a mais nessa vez). Ajustável ("sempre carregado").
 - **Histórico curto:** as últimas 20 transcrições no menu da barra, clicar = copiar. Serve para quando o texto
   caiu na janela errada. Guardado só no Mac. Nada de áudio é salvo.
@@ -137,10 +140,12 @@ Corte nas pausas (VAD) é obrigatório (anti-objetivo de perder trecho).
   - cliente → serviço: `start` (opções: modo silêncio/segurar, idioma), `stop` (termina e transcreve),
     `cancel`.
   - serviço → cliente: `listening`, `level` (volume 0–1, para animação), `partial` (texto ao vivo),
-    `final` (texto final), `error` (motivo legível: sem permissão de microfone, modelo carregando, ocupado).
+    `final` (texto final), `error` (motivo legível; os que existem: `ocupado`, `sem permissão de microfone`,
+    `modelo não instalado`, `mensagem inválida`, `mensagem muito longa`, `o microfone parou de mandar áudio` —
+    lista completa em `docs/protocolo.md`). Modelo ainda carregando não é erro: o primeiro trecho só demora 1–2 s a mais.
   - Um cliente por vez usa o microfone; outro pedido enquanto ocupado recebe `error: ocupado`.
   - Apps web ficam fora da v1. Se um dia entrarem, acrescenta-se uma porta separada com pareamento.
-  - Quando um app cliente pede para ouvir, **a bolinha do Falaí não aparece** (o cliente mostra a própria
+  - Quando um app cliente pede para ouvir, **a ilha do Falaí não aparece** (o cliente mostra a própria
     interface, como o overlay do PoupAI) e **o Falaí não insere texto em lugar nenhum** — só entrega ao cliente.
 - **PoupAI:** `VoiceInput` ganha um segundo motor que fala com o serviço; se o serviço não estiver rodando ou
   recusar, cai para o reconhecedor da Apple atual (nada quebra). Comportamento do overlay fica igual (inclui
@@ -151,7 +156,7 @@ Corte nas pausas (VAD) é obrigatório (anti-objetivo de perder trecho).
 
 ## 8. Deixado para quem construir
 
-- Detalhes de UI da bolinha e do menu (seguir a skill impeccable, como nas telas do PoupAI).
+- Detalhes de UI da ilha do notch (antes "bolinha") e do menu (seguir a skill impeccable, como nas telas do PoupAI).
 - Como embutir o whisper.cpp (submódulo, pacote SwiftPM, ou XCFramework) e como capturar o áudio
   (AVAudioEngine, 16 kHz mono).
 - Estrutura do código, testes, nomes.

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchAgent do Falaí ("Abrir no login"). Modelo único: scripts/instalar.sh e o
+  interruptor dos Ajustes (cópia em Falai.app/Contents/Resources) trocam
+  __EXECUTAVEL__ e __LOG__ pelos caminhos reais.
+  KeepAlive/SuccessfulExit=false: reabre se o app cair, mas "Sair do Falaí" (saída 0)
+  fica fechado até o próximo login.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.marcofilho.falai</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__EXECUTAVEL__</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>ThrottleInterval</key>
+  <integer>15</integer>
+  <key>StandardOutPath</key>
+  <string>__LOG__</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG__</string>
+</dict>
+</plist>
